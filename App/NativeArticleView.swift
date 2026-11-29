@@ -60,7 +60,7 @@ struct NativeArticleView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.caption)
+                    .font(.system(.caption, design: .serif))
                 if !ContentRules.isTelegram(article.url) {
                     Text(displayTitle ?? article.title).font(.system(.title2, design: .serif).bold()).accessibilityAddTraits(.isHeader)
                 }
@@ -70,6 +70,7 @@ struct NativeArticleView: View {
                 if let url = URL(string: article.url) { Link(destination: url) { Text("Original article").underline() }
                     .environment(\.openURL, OpenURLAction { .systemAction($0) }) }
             }
+            .font(.system(.body, design: .serif))
             .frame(maxWidth: 680, alignment: .leading)
             .padding(.horizontal, 24).padding(.vertical, 16)
             .frame(maxWidth: .infinity)
@@ -101,7 +102,7 @@ struct NativeArticleView: View {
             let font: Font = switch style {
             case .heading: .system(.title2, design: .serif).bold()
             case .subheading: .system(.headline, design: .serif)
-            case .caption: .caption
+            case .caption: .system(.caption, design: .serif)
             case .paragraph, .quote: Font(typeface)
             }
             let naturalHeight = typeface.ascender - typeface.descender + typeface.leading

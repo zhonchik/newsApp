@@ -106,7 +106,9 @@ struct ReaderPage: Sendable {
         video, iframe { display:block; width:100%; height:auto; aspect-ratio:16/9; border:0; background:#181818; object-fit:contain; }
         /* Reserve space while loading, then use the photo’s intrinsic proportions. */
         img:not([width][height]) { aspect-ratio:auto 16/9; }
-        figure { margin:1.5em 0; } figcaption,header,footer { font: -apple-system-caption1; color: inherit; }
+        figure { margin:1.5em 0; }
+        figcaption { font-size:0.8em; color:inherit; }
+        body > header, body > footer { font: -apple-system-caption1; font-family:\(ReaderAppearance.articleFontFamily); color:inherit; }
         a { color: inherit; text-underline-offset:0.16em; } blockquote { border-left:3px solid #298c81; margin:1em 0; padding-left:1em; }
         button[popovertarget] { appearance:none; border:0; padding:0; background:none; color:inherit; font:inherit; text-align:inherit; text-decoration:underline dotted; text-underline-offset:0.16em; cursor:pointer; }
         [popover] { box-sizing:border-box; max-width:min(26em, calc(100% - 48px)); max-height:calc(100% - 48px); overflow:auto; padding:0.75em 1em; border:1px solid currentColor; border-radius:8px; color:CanvasText; background:Canvas; }

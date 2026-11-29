@@ -7,6 +7,30 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    @MainActor func testWebArticleFontIsConsistentAcrossContentTypes() async throws {
+        let view = WKWebView()
+        let html = """
+        <html><head><style>\(ReaderAppearance.stylesheet(.saved()))</style></head><body>
+        <article><p id="paragraph">English and русский текст</p><h2 id="heading">Heading</h2>
+        <table><tr><td id="cell">Table text</td></tr></table>
+        <figure><figcaption id="caption">Caption</figcaption></figure>
+        <blockquote id="quote">Quoted text</blockquote><strong id="strong">Emphasis</strong>
+        <header id="header">Article introduction</header></article></body></html>
+        """
+        view.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await view.evaluateJavaScript("!!document.getElementById('paragraph')")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let families = try await view.evaluateJavaScript("['paragraph','heading','cell','caption','quote','strong','header'].map(id => getComputedStyle(document.getElementById(id)).fontFamily)")
+        let values = try XCTUnwrap(families as? [String])
+        XCTAssertEqual(values.count, 7)
+        XCTAssertTrue(values[0].contains("ui-serif"))
+        XCTAssertEqual(Set(values).count, 1, "Every article element must use the selected serif family")
+        let weight = try await view.evaluateJavaScript("getComputedStyle(document.getElementById('strong')).fontWeight")
+        XCTAssertEqual(weight as? String, "700")
+    }
+
     func testBodyWeightAcrossThemesAndContrastSettings() {
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: false, increasedContrast: false), 400)
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: false, increasedContrast: true), 400)

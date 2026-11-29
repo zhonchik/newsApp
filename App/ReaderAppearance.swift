@@ -19,6 +19,7 @@ struct ReaderPalette: Sendable, Equatable {
 }
 
 enum ReaderAppearance {
+    static let articleFontFamily = "ui-serif, Georgia, serif"
     static let bodyScale = 1.15
     static let lineHeight = 1.7
     static let darkWeight = 350
@@ -33,7 +34,7 @@ enum ReaderAppearance {
         :root { color-scheme: light dark; font: -apple-system-body; }
         body { color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
         @media (prefers-color-scheme: dark) { body { color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); } }
-        article, h1 { font-family:ui-serif, Georgia, serif; }
+        article, article *, h1 { font-family:\(articleFontFamily); }
         article { font-size:\(bodyScale)em; line-height:\(lineHeight); }
         article p { margin-block:0 1em; }
         article, h1 { -webkit-hyphens:auto; hyphens:auto; }
