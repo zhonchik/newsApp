@@ -9,6 +9,9 @@ public enum ReaderContent {
         try ContentRules.clean(document, hiddenText: hiddenText)
         let fallback = try SwiftSoup.parse(feed, baseURL)
         try ContentRules.clean(fallback, hiddenText: hiddenText)
+        // Resolve publisher-provided alternatives before sanitization drops srcset.
+        try preferOriginalImages(in: document, baseURL: baseURL)
+        try preferOriginalImages(in: fallback, baseURL: baseURL)
         let previews = try VideoPreview.youtube(in: (document.body()?.html() ?? "") + (fallback.body()?.html() ?? ""), baseURL: baseURL)
         let feedImages = try fallback.select("img[src]").compactMap { image -> (Element, String)? in
             guard let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL) else { return nil }
@@ -67,6 +70,42 @@ public enum ReaderContent {
         }
         try renderDefinitions(in: safe)
         return (try safe.body()?.html() ?? "") + previews
+    }
+
+    private static func preferOriginalImages(in document: Document, baseURL: String) throws {
+        for image in try document.select("img") {
+            let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL)
+            var selected: String?
+            if let parent = image.parent(), parent.tagName() == "a",
+               let target = MediaURL.resolve(try parent.attr("href"), baseURL: baseURL),
+               let url = URL(string: target),
+               ["jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "tif", "tiff"].contains(url.pathExtension.lowercased()) {
+                selected = target
+            }
+            if selected == nil {
+                // Only compare candidates with the same descriptor type. A bare
+                // candidate is 1x; malformed/mixed sets keep the existing source.
+                let candidates = try image.attr("srcset").split(separator: ",").compactMap { candidate -> (String, Double, Character)? in
+                    let parts = candidate.split(whereSeparator: { $0.isWhitespace })
+                    guard parts.count == 1 || parts.count == 2,
+                          let url = MediaURL.resolve(String(parts[0]), baseURL: baseURL) else { return nil }
+                    if parts.count == 1 { return (url, 1, "x") }
+                    guard let unit = parts[1].last, unit == "w" || unit == "x",
+                          let size = Double(parts[1].dropLast()), size.isFinite, size > 0 else { return nil }
+                    return (url, size, unit)
+                }
+                if Set(candidates.map { $0.2 }).count == 1,
+                   let best = candidates.max(by: { $0.1 < $1.1 }), best.2 == "w" || best.1 >= 1 {
+                    selected = best.0
+                }
+            }
+            if let selected, selected != source {
+                try image.attr("src", selected)
+                try image.attr("data-reader-original", "")
+                // Preview dimensions may describe a crop, not the original.
+                try image.removeAttr("width"); try image.removeAttr("height")
+            }
+        }
     }
 
     private static func renderDefinitions(in document: Document) throws {

@@ -136,12 +136,12 @@ private struct ArticlePhoto: View {
     @State private var failed = false
     var body: some View {
         Color.clear
-            .aspectRatio(aspectRatio, contentMode: .fit)
+            .aspectRatio(bitmap.map { Double($0.width) / Double($0.height) } ?? aspectRatio, contentMode: .fit)
             .overlay {
                 if let bitmap {
                     Image(bitmap, scale: 1, label: Text(alt.isEmpty ? "Article image" : alt))
                         .resizable().scaledToFit()
-                        .frame(maxWidth: originalSize ? CGFloat(bitmap.width) : .infinity)
+                        .frame(maxWidth: .infinity)
                 } else if failed {
                     Link(alt.isEmpty ? "Open image" : alt, destination: url)
                 } else { ProgressView() }
@@ -153,9 +153,15 @@ private struct ArticlePhoto: View {
                 let entry = try await cache.entry(for: url)
                 let image = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
+                    // Decode at original pixel dimensions while applying EXIF orientation.
+                    // ImageIO's thumbnail API supplies the transform, not a preview-size cap.
+                    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                    let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+                    let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+                    guard max(width, height) > 0 else { return nil as CGImage? }
                     let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                         kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 2048]
+                        kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
                     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
                 }.value
                 guard !Task.isCancelled else { return }
