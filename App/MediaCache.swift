@@ -17,7 +17,11 @@ actor MediaCache {
         let sourceInode: UInt64
     }
     private let renditionEncoder = RenditionEncoder()
-    private var pendingRenditions: [RenditionKey: Task<EncodedRendition?, Never>] = [:]
+    private struct PendingRendition {
+        let bitmap: Task<CGImage?, Never>
+        let file: Task<Entry, Never>
+    }
+    private var pendingRenditions: [RenditionKey: PendingRendition] = [:]
     private let directory: URL
     private let limitOverride: Int?
     init(directory: URL? = nil, limitBytes: Int? = nil, session: URLSession? = nil) {
@@ -165,10 +169,10 @@ actor MediaCache {
     }
 
     func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
-        try await preparedDisplayImage(for: url, pixelWidth: pixelWidth).entry
+        try await preparedDisplayImage(for: url, pixelWidth: pixelWidth, needsFile: true).entry
     }
 
-    func preparedDisplayImage(for url: URL, pixelWidth: Int) async throws -> (entry: Entry, bitmap: CGImage?) {
+    func preparedDisplayImage(for url: URL, pixelWidth: Int, needsFile: Bool = false) async throws -> (entry: Entry, bitmap: CGImage?) {
         let width = Self.imageWidth(Double(pixelWidth))
         guard width > 0, let normalized = MediaURL.resolve(url.absoluteString) else { return (try await entry(for: url), nil) }
         let source = mediaFile(normalized)
@@ -187,29 +191,45 @@ actor MediaCache {
         }
         guard let inode = sourceInode(original.file) else { return (original, nil) }
         let key = RenditionKey(file: file, sourceInode: inode)
-        let existing = pendingRenditions[key]
-        let encoder = renditionEncoder
-        let task = existing ?? Task.detached(priority: .utility) {
-            await encoder.encode(original, width: width)
+        let pending: PendingRendition
+        if let existing = pendingRenditions[key] {
+            pending = existing
+        } else {
+            let encoder = renditionEncoder
+            let bitmap = Task.detached(priority: .userInitiated) {
+                await encoder.downsample(original, width: width)
+            }
+            let write = Task(priority: .utility) {
+                defer { pendingRenditions[key] = nil }
+                guard let image = await bitmap.value, sourceInode(original.file) == inode,
+                      let data = await encoder.encode(image, mime: original.mime),
+                      sourceInode(original.file) == inode else { return original }
+                return persist(data, original: original, file: file)
+            }
+            pending = PendingRendition(bitmap: bitmap, file: write)
+            pendingRenditions[key] = pending
         }
-        pendingRenditions[key] = task
-        defer { if existing == nil { pendingRenditions[key] = nil } }
-        let encoded = await task.value
-        // A refresh may have replaced the file during encoding.
-        guard sourceInode(original.file) == inode else { return (try await entry(for: url), nil) }
-        if let size = cachedRenditionSize(file) { return (Entry(file: file, mime: original.mime, size: size), encoded?.image) }
-        guard let encoded, encoded.data.count <= 80 * 1024 * 1024,
-              encoded.data.count + original.size + 4096 <= limit else { return (original, nil) }
+        if needsFile {
+            let entry = await pending.file.value
+            if entry.file != original.file { return (entry, nil) }
+        } else {
+            let image = await pending.bitmap.value
+            if sourceInode(original.file) == inode { return (original, image) }
+        }
+        return (try await entry(for: url), nil)
+    }
+
+    private func persist(_ data: Data, original: Entry, file: URL) -> Entry {
+        guard data.count <= 80 * 1024 * 1024, data.count + original.size + 4096 <= limit else { return original }
         do {
-            let rendition = Entry(file: file, mime: original.mime, size: encoded.data.count)
-            try encoded.data.write(to: file, options: .atomic)
+            let rendition = Entry(file: file, mime: original.mime, size: data.count)
+            try data.write(to: file, options: .atomic)
             try JSONEncoder().encode(rendition).write(to: file.appendingPathExtension("json"), options: .atomic)
             touch(original.file)
             try trim()
-            guard FileManager.default.fileExists(atPath: file.path) else { return (original, nil) }
-            return (rendition, encoded.image)
+            return FileManager.default.fileExists(atPath: file.path) ? rendition : original
         } catch {
-            return (original, nil)
+            return original
         }
     }
 
@@ -224,14 +244,9 @@ actor MediaCache {
         return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
     }
 
-    private struct EncodedRendition: Sendable {
-        let data: Data
-        let image: CGImage
-    }
-
     // Keep encoding off the cache actor and limit peak image memory.
     private actor RenditionEncoder {
-        func encode(_ original: Entry, width: Int) -> EncodedRendition? {
+        func downsample(_ original: Entry, width: Int) -> CGImage? {
             guard let source = CGImageSourceCreateWithURL(original.file as CFURL, nil),
                   CGImageSourceGetCount(source) == 1,
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -248,16 +263,19 @@ actor MediaCache {
                 kCGImageSourceThumbnailMaxPixelSize: Int(longestSide),
                 kCGImageSourceShouldCacheImmediately: true
             ]
-            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+
+        func encode(_ image: CGImage, mime: String) -> Data? {
             let data = NSMutableData()
-            let jpeg = original.mime == "image/jpeg"
+            let jpeg = mime == "image/jpeg"
             let type = jpeg ? UTType.jpeg : UTType.png
             guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
             else { return nil }
             let encoding: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] : [:]
             CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
             guard CGImageDestinationFinalize(destination), data.length > 0 else { return nil }
-            return EncodedRendition(data: data as Data, image: image)
+            return data as Data
         }
     }
 
