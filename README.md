@@ -9,7 +9,7 @@ A universal SwiftUI news reader for iPhone, iPad and Mac. One article, room to r
 - Swipe right (or press the left arrow) to pop a linked article, or return to the previous queue article when at the original article. Swipe left (or press the right arrow) to clear the linked stack and advance the reading queue. Home returns to the original queue article.
 - The original article, linked stack, and each visit’s scroll position survive app launches, including offline. Moving to another queue article discards the previous stack and its positions.
 - Unread count across visible stories; opening an article marks it read.
-- Article headings, paragraphs, lists, links, emphasis and images are retained in a sanitized HTML reader. Publisher scripts are disabled. Images load from publishers and may require connectivity; publisher page styling is replaced with system-aware reader styling.
+- Article headings, paragraphs, lists, links, emphasis and images are retained in a sanitized HTML reader. Publisher scripts are disabled. Images use local display copies, with original images downloaded on cache miss. The reader applies system-aware styling.
 - Last-selected article restored on launch. Refresh preserves your current article.
 - Full article extraction using Mozilla Readability locally; feed text remains available when extraction fails.
 - Pause a subscription while collecting new items into a persisted queue; resume appends its backlog to the end of the reading queue. Existing visible stories stay readable.
@@ -94,7 +94,7 @@ Library opening and SwiftData migration run away from the main actor. The reader
 
 Settings has separate **Subscriptions**, **Colors**, and **Cache** tabs. The cache tab shows the measured bytes of the managed text/media cache, lets you choose a 64–8192 MiB limit, and applies eviction when the limit is lowered. Permanent library metadata and YouTube-managed website storage are separate from that figure. Old installations migrate saved bodies into the local cache; article URLs, titles, subscriptions, queue positions, and read history remain in the library even after eviction.
 
-Subscription updates store feed text, prepare full text where available, and cache images/posters. Opening an article reads cached text and images first and fetches missing data. Opening an article does not download video data: direct video caching begins on the first play event. YouTube continues to use its embedded player rather than an offline video file. Pull down at the top of an article (or scroll upward past the top on Mac) to fetch fresh text and images. A failed reload keeps the previously displayed article readable.
+Subscription updates store feed text and schedule full-text and media warmup for new articles and detected feed-body revisions. Opening an article reads cached text and images first and fetches missing data. Opening an article does not download video data: direct video caching begins on the first play event. YouTube continues to use its embedded player rather than an offline video file. Pull down at the top of an article (or scroll upward past the top on Mac) to fetch fresh article text and load any missing media. A failed reload keeps the previously displayed article readable.
 
 The unread count fades while updates run, turns soft red if an update fails, and returns to its default color after success. Reduce Motion disables the repeating fade. There is no separate update-failure toolbar button.
 

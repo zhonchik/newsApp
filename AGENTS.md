@@ -18,6 +18,12 @@
 - When changing rendering or scroll-related state, inspect the full update path for repeated work, allocations, and unnecessary invalidation. Add behavior-level regression coverage for preparation reuse and invalidation when those mechanisms change.
 - For changes that can affect scrolling, compare before/after performance on a supported Apple runtime using a long synthetic article, representative languages, and media where relevant. Profile main-thread work and scrolling hitches on a device when available. Passing builds or content tests alone do not establish smooth scrolling; report unavailable performance validation explicitly and do not claim it passed.
 
+### Review changes to the image pipeline
+
+- Trace the time from article selection to the first visible photo in each affected renderer. Identify which work the photo must await, including work queued on shared actors. Moving a task off the main actor can still leave it waiting behind article parsing or cache maintenance.
+- Preserve the cache lookup order, viewport scheduling, and refresh rules in T3–T5. For a changed path, cover the relevant case with a synthetic regression: a saved original needing its first resize, an offline display copy after original eviction, a distant photo in a long article, or a repeated feed import.
+- For performance comparisons, use the same article, device, build configuration, viewport, and cache state. Record first-photo time with a cached original and again when reopening offline with a saved display copy. Exercise rotation or scrolling when those paths change. Identify the tested renderer and report any device measurements still outstanding.
+
 ## Check updates against existing decisions
 
 - Before implementing any update, including a refactor, test change, or documentation edit, review [Product decisions](docs/product-decisions.md) and [Technical decisions](docs/technical-decisions.md). Identify which decisions the update affects and check its proposed behavior and implementation against them.
