@@ -68,7 +68,7 @@ struct ReaderPage: Sendable {
                         displayed.text = ReaderHyphenation.text(run.text, language: language)
                         return displayed
                     })
-                }, imagePreviews: blocks.imagePreviews)
+                })
                 var text: [Int: AttributedString] = [:]
                 for (index, block) in body.blocks.enumerated() {
                     guard case .text(_, let runs) = block else { continue }

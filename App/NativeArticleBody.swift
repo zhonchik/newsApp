@@ -20,12 +20,10 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
         case youtube(String)
     }
     let blocks: [Block]
-    var imagePreviews: [URL: URL]? = nil
 
     static func parse(_ root: Element) throws -> Self? {
         var blocks: [Block] = []
         var runs: [Run] = []
-        var previews: [URL: URL] = [:]
         func flush(_ style: Style) {
             // Pretty-printed HTML can insert collapsible space at a block boundary.
             if let last = runs.indices.last, runs[last].text.last == " " {
@@ -76,9 +74,6 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
                 runs.append(Run(text: "\n")); return true
             case "img":
                 guard let src = url(try e.attr("src")) else { return false }
-                if let preview = MediaURL.resolve(try e.attr("data-reader-preview")).flatMap(URL.init(string:)) {
-                    previews[src] = preview
-                }
                 flush(style)
                 blocks.append(.image(src, alt: try e.attr("alt"), link: format.link, originalSize: e.hasAttr("data-reader-original")))
                 return true
@@ -103,6 +98,6 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
             return true
         }
         guard try walk(root, style: .paragraph, format: Run(text: "")), !blocks.isEmpty else { return nil }
-        return Self(blocks: blocks, imagePreviews: previews.isEmpty ? nil : previews)
+        return Self(blocks: blocks)
     }
 }

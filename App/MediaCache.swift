@@ -46,7 +46,7 @@ actor MediaCache {
     func formattedBody(_ article: ReaderDocument, hiddenText: String) throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-5", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-6", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -98,10 +98,6 @@ actor MediaCache {
                 else {
                     try image.removeAttr(attr)
                     try image.attr("data-reader-" + attr, source)
-                    if attr == "src", let preview = MediaRequest.cachedURL(try image.attr("data-reader-preview")) {
-                        if cached { try image.removeAttr("data-reader-preview") }
-                        else { try image.attr("data-reader-preview", preview) }
-                    }
                 }
             }
             if image.tagName() == "img" { try image.attr("loading", "lazy").attr("decoding", "async") }
@@ -162,11 +158,7 @@ actor MediaCache {
         return Int((min(pixels, 4096) / 128).rounded(.up)) * 128
     }
 
-    func displayImage(for url: URL, pixelWidth: Int, preview: URL? = nil) async throws -> Entry {
-        if let preview, preview != url, cachedFile(for: url) == nil {
-            do { return try await entry(for: preview) }
-            catch { try Task.checkCancellation() }
-        }
+    func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
         let original = try await entry(for: url)
         let width = Self.imageWidth(Double(pixelWidth))
         guard width > 0, ["image/jpeg", "image/png"].contains(original.mime) else { return original }
@@ -335,25 +327,12 @@ actor MediaCache {
     func prefetchImages(_ html: String, feed: String = "", baseURL: String, force: Bool = false) async throws {
         let rendered = try ReaderContent.html(body: html, feed: feed, baseURL: baseURL)
         let doc = try SwiftSoup.parseBodyFragment(rendered)
-        var previews: [URL] = []
-        var originals: [URL] = []
-        var seenPreviews = Set<URL>()
-        var seenOriginals = Set<URL>()
+        var seen = Set<URL>()
+        var failure: Error?
         for image in try doc.select("img[src], video[poster]") {
             let attr = image.tagName() == "img" ? "src" : "poster"
-            guard let original = MediaURL.resolve(try image.attr(attr), baseURL: baseURL).flatMap(URL.init(string:)) else { continue }
-            if seenOriginals.insert(original).inserted { originals.append(original) }
-            if (force || cachedFile(for: original) == nil),
-               let preview = MediaURL.resolve(try image.attr("data-reader-preview")).flatMap(URL.init(string:)),
-               seenPreviews.insert(preview).inserted { previews.append(preview) }
-        }
-        var warmed = Set<URL>()
-        for preview in previews {
-            try Task.checkCancellation()
-            if (try? await entry(for: preview, force: force)) != nil { warmed.insert(preview) }
-        }
-        var failure: Error?
-        for original in originals where !warmed.contains(original) || cachedFile(for: original) == nil {
+            guard let original = MediaURL.resolve(try image.attr(attr), baseURL: baseURL).flatMap(URL.init(string:)),
+                  seen.insert(original).inserted else { continue }
             try Task.checkCancellation()
             do { _ = try await entry(for: original, force: force) }
             catch { failure = error }

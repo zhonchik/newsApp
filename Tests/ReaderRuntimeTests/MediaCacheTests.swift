@@ -42,32 +42,6 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: untouched.file), original)
     }
 
-    func testCachedPublisherPreviewCanDisplayWithoutFetchingOriginal() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let original = try XCTUnwrap(URL(string: "https://example.org/full.jpg"))
-        let preview = try XCTUnwrap(URL(string: "https://example.org/medium.jpg"))
-        let name = SHA256.hash(data: Data(preview.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = root.appendingPathComponent(name)
-        try Data([1, 2, 3]).write(to: file)
-        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: 3)
-        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OfflineProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let cache = MediaCache(directory: root, session: session)
-
-        let displayed = try await cache.displayImage(for: original, pixelWidth: 512, preview: preview)
-        XCTAssertEqual(displayed.file, file)
-        let cachedOriginal = await cache.cachedFile(for: original)
-        XCTAssertNil(cachedOriginal)
-        let html = try await cache.rewrite("<img src='\(original)' data-reader-preview='\(preview)'>")
-        XCTAssertTrue(html.contains("data-reader-src=\"reader-media://example.org/full.jpg\""))
-        XCTAssertTrue(html.contains("data-reader-preview=\"reader-media://example.org/medium.jpg\""))
-    }
-
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -114,6 +88,30 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertTrue(rendered.contains("reader-media://cdn.example.com/gallery/2026/photo.jpg"))
         XCTAssertFalse(rendered.contains("comhttps"))
     }
+    func testPrefetchWarmsTheSameOriginalChosenByTheReader() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "https://example.org/full.jpg"
+        let name = SHA256.hash(data: Data(original.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        try Data([1, 2, 3]).write(to: file)
+        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: 3)
+        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let cache = MediaCache(directory: root, session: session)
+
+        try await cache.prefetchImages(
+            "<img src='/preview.jpg' srcset='/preview.jpg 600w, /full.jpg 2400w'>",
+            baseURL: "https://example.org/story"
+        )
+        let cached = try await cache.displayImage(for: XCTUnwrap(URL(string: original)), pixelWidth: 512)
+        XCTAssertEqual(cached.file, file)
+    }
+
     func testPrefetchUsesCachedOriginalForArticleRendition() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

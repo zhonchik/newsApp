@@ -38,10 +38,7 @@ public enum ReaderContent {
             }
             seen[key] = image
             try image.attr("src", displaySource)
-            if original != nil {
-                try image.attr("data-reader-original", "")
-                if !image.hasAttr("data-reader-preview") { try image.attr("data-reader-preview", source) }
-            }
+            if original != nil { try image.attr("data-reader-original", "") }
         }
         var photos = ""
         for (image, source) in feedImages where seen[ArticleIdentity.imageKey(source)] == nil {
@@ -66,7 +63,7 @@ public enum ReaderContent {
         // are appended after cleaning, and only HTTPS video sources survive.
         let whitelist = try Whitelist.relaxed()
         try whitelist.addTags("video", "source", "figure", "figcaption")
-        try whitelist.addAttributes("img", "data-reader-original", "data-reader-preview")
+        try whitelist.addAttributes("img", "data-reader-original")
         try whitelist.addAttributes("video", "src", "poster", "controls", "playsinline", "preload", "width", "height")
         try whitelist.addAttributes("source", "src", "type")
         try whitelist.addProtocols("video", "src", "https")
@@ -85,10 +82,8 @@ public enum ReaderContent {
 
     private static func preferOriginalImages(in document: Document, baseURL: String) throws {
         for image in try document.select("img") {
-            try image.removeAttr("data-reader-preview")
             let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL)
             var selected: String?
-            var preview: String?
             if let parent = image.parent(), parent.tagName() == "a",
                let target = MediaURL.resolve(try parent.attr("href"), baseURL: baseURL),
                let url = URL(string: target),
@@ -110,17 +105,10 @@ public enum ReaderContent {
                 if Set(candidates.map { $0.2 }).count == 1,
                    let best = candidates.max(by: { $0.1 < $1.1 }), best.2 == "w" || best.1 >= 1 {
                     selected = best.0
-                    if best.2 == "w" {
-                        let smaller = candidates.filter { $0.1 < best.1 && (480...1600).contains($0.1) }
-                        preview = smaller.min { abs($0.1 - 1024) < abs($1.1 - 1024) }?.0
-                    } else {
-                        preview = candidates.filter { $0.1 >= 1 && $0.1 < best.1 }.max { $0.1 < $1.1 }?.0
-                    }
                 }
             }
             if let selected, selected != source {
                 try image.attr("src", selected)
-                if let preview { try image.attr("data-reader-preview", preview) }
                 try image.attr("data-reader-original", "")
                 // Preview dimensions may describe a crop, not the original.
                 try image.removeAttr("width"); try image.removeAttr("height")
