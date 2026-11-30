@@ -56,6 +56,29 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertEqual(offline.mime, "image/jpeg")
     }
 
+    func testTransparentWebPUsesAPNGDisplayCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: "https://example.org/photo.webp"))
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        // Synthetic 512 × 256 translucent WebP.
+        let bytes = try XCTUnwrap(Data(base64Encoded: "UklGRigAAABXRUJQVlA4TBsAAAAv/8E/EAdQjyrUqH0BAEX6/58i+p/63//+9x8A"))
+        try bytes.write(to: file)
+        let original = MediaCache.Entry(file: file, mime: "image/webp", size: bytes.count)
+        try JSONEncoder().encode(original).write(to: file.appendingPathExtension("json"))
+        let cache = MediaCache(directory: root)
+        let display = try await cache.displayImage(for: url, pixelWidth: 128)
+        XCTAssertEqual(display.mime, "image/png")
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(display.file as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, 128)
+        XCTAssertEqual(image.height, 64)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

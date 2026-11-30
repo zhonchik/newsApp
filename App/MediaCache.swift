@@ -183,9 +183,15 @@ actor MediaCache {
         }
 
         let original = try await entry(for: url)
-        guard ["image/jpeg", "image/png"].contains(original.mime) else { return (original, nil) }
+        let renditionMime: String
+        switch original.mime {
+        case "image/jpeg": renditionMime = "image/jpeg"
+        case "image/png", "image/webp", "image/heic", "image/heif", "image/avif", "image/tiff":
+            renditionMime = "image/png"
+        default: return (original, nil)
+        }
         if let size = cachedRenditionSize(file) {
-            let rendition = Entry(file: file, mime: original.mime, size: size)
+            let rendition = Entry(file: file, mime: renditionMime, size: size)
             try? JSONEncoder().encode(rendition).write(to: file.appendingPathExtension("json"), options: .atomic)
             return (rendition, nil)
         }
@@ -202,9 +208,9 @@ actor MediaCache {
             let write = Task(priority: .utility) {
                 defer { pendingRenditions[key] = nil }
                 guard let image = await bitmap.value, sourceInode(original.file) == inode,
-                      let data = await encoder.encode(image, mime: original.mime),
+                      let data = await encoder.encode(image, mime: renditionMime),
                       sourceInode(original.file) == inode else { return original }
-                return persist(data, original: original, file: file)
+                return persist(data, mime: renditionMime, original: original, file: file)
             }
             pending = PendingRendition(bitmap: bitmap, file: write)
             pendingRenditions[key] = pending
@@ -219,10 +225,10 @@ actor MediaCache {
         return (try await entry(for: url), nil)
     }
 
-    private func persist(_ data: Data, original: Entry, file: URL) -> Entry {
+    private func persist(_ data: Data, mime: String, original: Entry, file: URL) -> Entry {
         guard data.count <= 80 * 1024 * 1024, data.count + original.size + 4096 <= limit else { return original }
         do {
-            let rendition = Entry(file: file, mime: original.mime, size: data.count)
+            let rendition = Entry(file: file, mime: mime, size: data.count)
             try data.write(to: file, options: .atomic)
             try JSONEncoder().encode(rendition).write(to: file.appendingPathExtension("json"), options: .atomic)
             touch(original.file)
