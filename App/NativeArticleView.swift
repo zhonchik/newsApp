@@ -139,6 +139,8 @@ private struct ArticlePhoto: View {
     let pixelWidth: Int
     var cache = MediaCache.shared
     @State private var bitmap: CGImage?
+    @State private var nearViewport = false
+    @State private var loadedRequest: Request?
     @State private var failed = false
     private struct Request: Equatable {
         let url: URL
@@ -158,14 +160,22 @@ private struct ArticlePhoto: View {
                 } else { ProgressView() }
             }
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
-        .task(id: Request(url: url, width: pixelWidth)) {
-            guard pixelWidth > 0 else { return }
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+            // Start slightly before the photo scrolls into view.
+            let nearby = viewport.insetBy(dx: 0, dy: -128)
+            return nearby.intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { nearViewport = $0 }
+        .task(id: nearViewport ? Request(url: url, width: pixelWidth) : nil) {
+            let request = Request(url: url, width: pixelWidth)
+            guard nearViewport, pixelWidth > 0, loadedRequest != request else { return }
             failed = false
             do {
                 let prepared = try await cache.preparedDisplayImage(for: url, pixelWidth: pixelWidth)
                 guard !Task.isCancelled else { return }
                 if let image = prepared.bitmap {
                     bitmap = image
+                    loadedRequest = request
                     return
                 }
                 let entry = prepared.entry
@@ -183,9 +193,10 @@ private struct ArticlePhoto: View {
                 }.value
                 guard !Task.isCancelled else { return }
                 bitmap = image; failed = image == nil
+                if image != nil { loadedRequest = request }
             } catch { if !Task.isCancelled { failed = true } }
         }
-        .onChange(of: url) { bitmap = nil }
+        .onChange(of: url) { bitmap = nil; loadedRequest = nil }
     }
 }
 
