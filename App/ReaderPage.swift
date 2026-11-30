@@ -49,13 +49,19 @@ struct ReaderPage: Sendable {
         return ratios
     }
 
-    static func prepare(_ input: Input, cache: MediaCache = .shared) async -> ReaderPage {
+    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0) async -> ReaderPage {
         let article = input.article
         func escape(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;")
         }
         let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText)
         if let formatted, let blocks = formatted.nativeBody {
+            // A leading photo can start loading while the paragraphs are prepared.
+            if leadImageWidth > 0, case let .image(url, _, _, _)? = blocks.blocks.first, !Task.isCancelled {
+                Task(priority: .userInitiated) {
+                    _ = try? await cache.preparedDisplayImage(for: url, pixelWidth: leadImageWidth)
+                }
+            }
             // Prepare once away from the main actor, never during SwiftUI updates.
             let display = await Task.detached(priority: .userInitiated) {
                 let title = ReaderHyphenation.text(article.title,

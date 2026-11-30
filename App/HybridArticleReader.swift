@@ -24,7 +24,13 @@ struct HybridArticleReader: View {
             palette: ReaderPalette(lightText: lightText, lightBackground: lightBackground, darkText: darkText, darkBackground: darkBackground),
             version: renderVersion) }
     }
+    @Environment(\.displayScale) private var scale
     var body: some View {
+        GeometryReader { geometry in
+            reader(pixelWidth: MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * scale)))
+        }
+    }
+    private func reader(pixelWidth: Int) -> some View {
         Group {
             if let input, let page = ReaderPage.visible(for: input, launch: launchPage, prepared: prepared) {
                 let isRequestedPage = page.input == input
@@ -45,7 +51,7 @@ struct HybridArticleReader: View {
                 prepared = launchPage
                 return
             }
-            let page = await ReaderPage.prepare(input)
+            let page = await ReaderPage.prepare(input, leadImageWidth: initialOffset == 0 ? pixelWidth : 0)
             if !Task.isCancelled { prepared = page }
         }
     }
