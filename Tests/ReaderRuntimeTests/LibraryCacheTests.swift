@@ -219,8 +219,9 @@ final class LibraryCacheTests: XCTestCase {
         let article = Article(item: item("formatted"), subscription: subscription)
         let link = ArticleLink(article, hiddenText: "")
         let image = "https://example.com/image.jpg"
+        let poster = "https://example.com/poster.jpg"
         let paragraphs = String(repeating: "<p>First <strong>secret</strong> paragraph.</p>", count: 200)
-        let content = CachedArticle(text: "", html: paragraphs + "<img src='\(image)'>", feedHTML: "")
+        let content = CachedArticle(text: "", html: paragraphs + "<img src='\(image)'><video src='https://example.com/movie.mp4' poster='\(poster)'></video>", feedHTML: "")
         let doc = ReaderDocument(link, content: content)
         let writer = MediaCache(directory: root)
         let coldStart = ProcessInfo.processInfo.systemUptime
@@ -241,9 +242,20 @@ final class LibraryCacheTests: XCTestCase {
         try Data([1]).write(to: file)
         try JSONEncoder().encode(MediaCache.Entry(file: file, mime: "image/jpeg", size: 1)).write(to: file.appendingPathExtension("json"))
         let localImage = try await reader.formattedBody(doc, hiddenText: "")
-        XCTAssertFalse(localImage.reused)
+        XCTAssertTrue(localImage.reused)
+        XCTAssertEqual(localImage.html, first.html)
         XCTAssertTrue(localImage.html.contains("data-reader-src"))
         XCTAssertFalse(localImage.html.contains(" src=\"reader-media:"))
+
+        let posterName = SHA256.hash(data: Data(poster.utf8)).map { String(format: "%02x", $0) }.joined()
+        let posterFile = root.appendingPathComponent(posterName)
+        try Data([1]).write(to: posterFile)
+        try JSONEncoder().encode(MediaCache.Entry(file: posterFile, mime: "image/jpeg", size: 1))
+            .write(to: posterFile.appendingPathExtension("json"))
+        let localPoster = try await reader.formattedBody(doc, hiddenText: "")
+        XCTAssertFalse(localPoster.reused)
+        XCTAssertTrue(localPoster.html.contains("poster=\"reader-media://example.com/poster.jpg\""))
+
         let filtered = try await reader.formattedBody(doc, hiddenText: "secret")
         XCTAssertFalse(filtered.reused)
         XCTAssertFalse(filtered.html.contains("secret"))

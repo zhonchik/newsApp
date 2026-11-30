@@ -25,7 +25,9 @@ final class MediaCacheTests: XCTestCase {
         try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
 
         let cache = MediaCache(directory: root, limitBytes: 1024 * 1024)
-        let portrait = try await cache.displayImage(for: url, pixelWidth: 256)
+        let prepared = try await cache.preparedDisplayImage(for: url, pixelWidth: 256)
+        XCTAssertEqual(prepared.bitmap?.width, 256)
+        let portrait = prepared.entry
         let landscape = try await cache.displayImage(for: url, pixelWidth: 640)
         XCTAssertNotEqual(portrait.file, file)
         XCTAssertNotEqual(landscape.file, portrait.file)

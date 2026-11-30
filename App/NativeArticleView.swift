@@ -162,7 +162,13 @@ private struct ArticlePhoto: View {
             guard pixelWidth > 0 else { return }
             failed = false
             do {
-                let entry = try await cache.displayImage(for: url, pixelWidth: pixelWidth)
+                let prepared = try await cache.preparedDisplayImage(for: url, pixelWidth: pixelWidth)
+                guard !Task.isCancelled else { return }
+                if let image = prepared.bitmap {
+                    bitmap = image
+                    return
+                }
+                let entry = prepared.entry
                 let image = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
                     // Decode the selected cached file at its stored dimensions and apply EXIF orientation.
