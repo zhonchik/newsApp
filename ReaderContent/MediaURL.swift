@@ -16,6 +16,14 @@ public enum MediaURL {
         }
     }
 
+    static func imagePath(_ url: URL) -> String {
+        let path = url.path
+        guard let dimensions = path.range(of: #"/[0-9]+x[0-9]+(?=/[^/])"#, options: .regularExpression) else {
+            return path
+        }
+        return String(path[dimensions.upperBound...])
+    }
+
     /// Repair a repeated HTTPS origin at the start of a URL.
     public static func resolve(_ raw: String, baseURL: String? = nil) -> String? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)

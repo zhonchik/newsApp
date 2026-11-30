@@ -1,8 +1,47 @@
 import XCTest
 import CryptoKit
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 @testable import ReaderRuntime
 
 final class MediaCacheTests: XCTestCase {
+    func testWidthSpecificImagesPersistAlongsideTheOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: "https://example.com/image.jpg"))
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 960, height: 480, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let photo = try XCTUnwrap(context.makeImage())
+        let output = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(output, photo, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let original = try Data(contentsOf: file)
+        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: original.count)
+        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
+
+        let cache = MediaCache(directory: root, limitBytes: 1024 * 1024)
+        let portrait = try await cache.displayImage(for: url, pixelWidth: 256)
+        let landscape = try await cache.displayImage(for: url, pixelWidth: 640)
+        XCTAssertNotEqual(portrait.file, file)
+        XCTAssertNotEqual(landscape.file, portrait.file)
+        for (entry, width) in [(portrait, 256), (landscape, 640)] {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(entry.file as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, width)
+            XCTAssertEqual(image.height, width / 2)
+        }
+        let reopened = MediaCache(directory: root, limitBytes: 1024 * 1024)
+        let reused = try await reopened.displayImage(for: url, pixelWidth: 250)
+        XCTAssertEqual(reused.file, portrait.file)
+        let untouched = try await reopened.entry(for: url)
+        XCTAssertEqual(try Data(contentsOf: untouched.file), original)
+    }
+
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

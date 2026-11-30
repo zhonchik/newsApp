@@ -2,10 +2,11 @@ import Foundation
 import SwiftSoup
 
 public enum ContentRules {
-    public static let revision = 11
+    public static let revision = 12
 
-    public static let adSelector = ".ad, .ads, .advertisement, .ad-banner, .adv-banner, [id^=ad-banner-], [id^=adv-banner-], [data-ad], [data-ad-client], [data-ad-slot], [data-erid]"
-    public static let bannerLinkPattern = #"^[^?#]*\?(?:[^&#]*&)*utm_medium=[^&#]*banner[^&#]*(?:[&#]|$)"#
+    public static let adSelector = ".ad, .ads, .advertisement, .ad-banner, .adv-banner, [id^=ad-banner-], [id^=adv-banner-], [data-ad], [data-ad-client], [data-ad-slot], [data-erid], [data-ad-unit], [data-ad-placement], ins.adsbygoogle, ad-banner, ad-slot"
+    public static let adLabels = ["advertisement", "реклама"]
+    public static let bannerLinkPattern = #"^[^?#]*\?(?:[^&#]*&)*(?:utm_medium=[^&#]*banner[^&#]*|erid=[^&#]+)(?:[&#]|$)"#
 
     public static func isTelegram(_ url: String) -> Bool { URL(string: url)?.host?.lowercased() == "t.me" }
 
@@ -18,6 +19,10 @@ public enum ContentRules {
 
     public static func removeAds(from document: Document) throws {
         try document.select(adSelector).remove()
+        for element in try document.select("[aria-label]") {
+            let label = try element.attr("aria-label").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if adLabels.contains(label) { try element.remove() }
+        }
         for link in try document.select("a[href]:has(img)") {
             if try link.text().isEmpty,
                try link.attr("href").range(of: bannerLinkPattern, options: [.regularExpression, .caseInsensitive]) != nil {

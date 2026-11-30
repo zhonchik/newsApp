@@ -21,6 +21,8 @@ struct NativeArticleView: View {
     var openLink: (URL) -> Void = { _ in }
     var cache = MediaCache.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @State private var imageWidth = 0
 
     @Environment(\.colorSchemeContrast) private var contrast
     #if os(iOS)
@@ -77,6 +79,9 @@ struct NativeArticleView: View {
             .background(ReaderScrollView(initialOffset: initialOffset, onScroll: onScroll))
             .background { GeometryReader { _ in Color.clear.onAppear { onDisplay() } } }
         }
+        .onGeometryChange(for: Int.self) { geometry in
+            MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * displayScale))
+        } action: { imageWidth = $0 }
         .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
         .foregroundStyle(ink)
         .tint(ink)
@@ -114,136 +119,5 @@ struct NativeArticleView: View {
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])
         case .image(let url, let alt, let link, let original):
             if let link {
-                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, cache: cache) }
-            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, cache: cache) }
-        case .video(let url, let poster):
-            ArticleVideo(url: url, poster: poster, cache: cache).id(url)
-        case .youtube(let id):
-            YouTubeBlock(id: id).id(id)
-        }
-    }
-
-
-}
-
-private struct ArticlePhoto: View {
-    let url: URL
-    let alt: String
-    var originalSize = false
-    var aspectRatio: Double = 16 / 9
-    var cache = MediaCache.shared
-    @State private var bitmap: CGImage?
-    @State private var failed = false
-    var body: some View {
-        Color.clear
-            .aspectRatio(bitmap.map { Double($0.width) / Double($0.height) } ?? aspectRatio, contentMode: .fit)
-            .overlay {
-                if let bitmap {
-                    Image(bitmap, scale: 1, label: Text(alt.isEmpty ? "Article image" : alt))
-                        .resizable().scaledToFit()
-                        .frame(maxWidth: .infinity)
-                } else if failed {
-                    Link(alt.isEmpty ? "Open image" : alt, destination: url)
-                } else { ProgressView() }
-            }
-        .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
-        .task(id: url) {
-            bitmap = nil; failed = false
-            do {
-                let entry = try await cache.entry(for: url)
-                let image = await Task.detached(priority: .utility) {
-                    guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
-                    // Decode at original pixel dimensions while applying EXIF orientation.
-                    // ImageIO's thumbnail API supplies the transform, not a preview-size cap.
-                    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-                    let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-                    let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-                    guard max(width, height) > 0 else { return nil as CGImage? }
-                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                        kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                }.value
-                guard !Task.isCancelled else { return }
-                bitmap = image; failed = image == nil
-            } catch { if !Task.isCancelled { failed = true } }
-        }
-    }
-}
-
-private struct ArticleVideo: View {
-    let url: URL
-    let poster: URL?
-    var cache = MediaCache.shared
-    @State private var player: AVPlayer?
-    @State private var playing = false
-    var body: some View {
-        Group {
-            if let player { VideoPlayer(player: player) }
-            else {
-                Button { playing = true } label: {
-                    ZStack {
-                        Color.black
-                        if let poster { ArticlePhoto(url: poster, alt: "Video poster", cache: cache) }
-                        Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
-                    }
-                }.buttonStyle(.plain).accessibilityLabel("Play video")
-                .highPriorityGesture(DragGesture(minimumDistance: 10))
-            }
-        }.aspectRatio(16/9, contentMode: .fit)
-        .task(id: playing) {
-            guard playing else { return }
-            let local = await cache.cachedFile(for: url)
-            guard !Task.isCancelled else { return }
-            let video = AVPlayer(url: local ?? url)
-            player = video; video.play()
-            if local == nil { _ = try? await cache.entry(for: url) }
-        }
-        .onDisappear { player?.pause() }
-    }
-}
-
-private struct YouTubeBlock: View {
-    let id: String
-    @State private var showing = false
-    var body: some View {
-        Group {
-            if showing { EmbeddedYouTube(id: id) }
-            else {
-                Button("Play YouTube video", systemImage: "play.rectangle.fill") { showing = true }
-                    .highPriorityGesture(DragGesture(minimumDistance: 10))
-            }
-        }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-    }
-}
-
-private struct EmbeddedYouTube {
-    let id: String
-    func makePlayer() -> WKWebView {
-        let config = WKWebViewConfiguration()
-        #if os(iOS)
-        config.allowsInlineMediaPlayback = true
-        #endif
-        let view = WKWebView(frame: .zero, configuration: config)
-        // id was validated by VideoPreview.youtubeID during parsing.
-        let html = """
-        <meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com">
-        <style>*{margin:0}iframe{width:100vw;height:100vh;border:0}</style>
-        <iframe src="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
-        """
-        view.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
-        return view
-    }
-}
-#if os(iOS)
-extension EmbeddedYouTube: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { makePlayer() }
-    func updateUIView(_ view: WKWebView, context: Context) {}
-}
-#else
-extension EmbeddedYouTube: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView { makePlayer() }
-    func updateNSView(_ view: WKWebView, context: Context) {}
-}
-#endif
+                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
+            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }

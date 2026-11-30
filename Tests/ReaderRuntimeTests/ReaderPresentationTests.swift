@@ -55,7 +55,7 @@ final class ReaderPresentationTests: XCTestCase {
         let requested = expectation(description: "Deferred image requested")
         let observer = PageObserver(ready: ready, requested: requested)
         let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(observer, forURLScheme: "reader-media")
+        config.setURLSchemeHandler(observer, forURLScheme: "reader-image")
         config.userContentController.add(observer, contentWorld: .defaultClient, name: "readerReady")
         config.userContentController.addUserScript(WKUserScript(source: ReaderPresentation.afterFirstFrame,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
@@ -91,6 +91,9 @@ final class ReaderPresentationTests: XCTestCase {
         ready.fulfill()
     }
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let request = urlSchemeTask.request.url.flatMap(MediaRequest.displayImageRequest)
+        XCTAssertEqual(request?.url.absoluteString, "https://example.org/photo.jpg")
+        XCTAssertGreaterThan(request?.width ?? 0, 0)
         // Deliberately leave the image pending throughout the assertion.
         requested.fulfill()
     }

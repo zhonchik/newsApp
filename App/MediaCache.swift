@@ -3,6 +3,8 @@ import ReaderContent
 #endif
 import Foundation
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 import SwiftSoup
 
@@ -38,7 +40,7 @@ actor MediaCache {
     func formattedBody(_ article: ReaderDocument, hiddenText: String) throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-3", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-4", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -86,7 +88,7 @@ actor MediaCache {
             if let raw = MediaURL.resolve(try image.attr(attr)), let source = MediaRequest.cachedURL(raw) {
                 let cached = hasCachedMedia(raw)
                 media[raw] = cached
-                if cached { try image.attr(attr, source) }
+                if cached && attr == "poster" { try image.attr(attr, source) }
                 else {
                     try image.removeAttr(attr)
                     try image.attr("data-reader-" + attr, source)
@@ -144,6 +146,59 @@ actor MediaCache {
         defer { pending[url] = nil }
         return try await task.value
     }
+    static func imageWidth(_ pixels: Double) -> Int {
+        guard pixels.isFinite, pixels > 0 else { return 0 }
+        // Share renditions across nearby window sizes and bound the number of variants.
+        return Int((min(pixels, 4096) / 128).rounded(.up)) * 128
+    }
+
+    func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
+        let original = try await entry(for: url)
+        let width = Self.imageWidth(Double(pixelWidth))
+        guard width > 0, ["image/jpeg", "image/png"].contains(original.mime) else { return original }
+        let file = directory.appendingPathComponent(original.file.lastPathComponent + "-w" + String(width))
+        let timestamp = [FileAttributeKey.modificationDate: Date()]
+        if let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 {
+            try? FileManager.default.setAttributes(timestamp, ofItemAtPath: file.path)
+            return Entry(file: file, mime: original.mime, size: size)
+        }
+        guard let source = CGImageSourceCreateWithURL(original.file as CFURL, nil),
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+              pixelWidth > 0, pixelHeight > 0 else { return original }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        let displayedWidth = (5...8).contains(orientation) ? pixelHeight : pixelWidth
+        guard displayedWidth > width else { return original }
+        let longestSide = min(8192, (Double(max(pixelWidth, pixelHeight)) * Double(width) / Double(displayedWidth)).rounded(.up))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(longestSide),
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return original }
+        let data = NSMutableData()
+        let jpeg = original.mime == "image/jpeg"
+        let type = jpeg ? UTType.jpeg : UTType.png
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
+        else { return original }
+        let encoding: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] : [:]
+        CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
+        guard CGImageDestinationFinalize(destination), data.length > 0, data.length < original.size,
+              data.length + original.size + 4096 <= limit else { return original }
+        do {
+            try (data as Data).write(to: file, options: .atomic)
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: original.file.path)
+            try trim()
+            guard FileManager.default.fileExists(atPath: file.path) else { return original }
+            return Entry(file: file, mime: original.mime, size: data.length)
+        } catch {
+            return original
+        }
+    }
+
     private func download(_ url: URL, file: URL, metadata: URL) async throws -> Entry {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var request = URLRequest(url: url)
@@ -161,6 +216,13 @@ actor MediaCache {
         let entry = Entry(file: file, mime: mime, size: count)
         do { try JSONEncoder().encode(entry).write(to: metadata, options: .atomic) }
         catch { try? FileManager.default.removeItem(at: file); throw error }
+        if mime.hasPrefix("image/") {
+            let prefix = file.lastPathComponent + "-w"
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            for name in names where name.hasPrefix(prefix) {
+                try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
+        }
         try trim()
         return entry
     }
@@ -303,8 +365,13 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
         Task.detached(priority: .utility) { [self] in
             defer { Task { @MainActor in self.remove(id) } }
             do {
-                guard let url = load.request.url, let remote = MediaRequest.remoteURL(url) else { throw URLError(.badURL) }
-                let entry = try await MediaCache.shared.entry(for: remote)
+                guard let url = load.request.url else { throw URLError(.badURL) }
+                let entry: MediaCache.Entry
+                if let image = MediaRequest.displayImageRequest(url) {
+                    entry = try await MediaCache.shared.displayImage(for: image.url, pixelWidth: image.width)
+                } else if let remote = MediaRequest.remoteURL(url) {
+                    entry = try await MediaCache.shared.entry(for: remote)
+                } else { throw URLError(.badURL) }
                 let requested = load.request.value(forHTTPHeaderField: "Range")
                 guard let range = MediaRequest.range(requested, size: entry.size) else {
                     let response = HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes */\(entry.size)"])!

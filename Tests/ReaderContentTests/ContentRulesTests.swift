@@ -29,6 +29,22 @@ final class ContentRulesTests: XCTestCase {
         XCTAssertTrue(result.contains("https://example.com"))
     }
 
+    func testMarkedAdBlocksAndImageBannersAreRemoved() throws {
+        let body = """
+        <p>Article before the placement.</p>
+        <div aria-label="Реклама"><h2>Ad heading</h2><p>Ad copy</p><img src="/ad.jpg"></div>
+        <ad-slot><section>Sponsored block</section></ad-slot>
+        <a href="https://ads.example/banner?campaign=one&amp;erid=token"><img src="/banner.jpg"></a>
+        <p>Continue with <a href="https://example.com/reference?erid=token">the reference</a>.</p>
+        """
+        let result = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.com/story")
+        for unwanted in ["Ad heading", "Ad copy", "ad.jpg", "Sponsored block", "banner.jpg"] {
+            XCTAssertFalse(result.contains(unwanted), result)
+        }
+        XCTAssertTrue(result.contains("Article before the placement."))
+        XCTAssertTrue(result.contains("the reference"))
+    }
+
     func testEmptyFilterKeepsOriginalText() throws {
         let result = try ReaderContent.html(body: "<p>Keep this notice</p>", feed: "", baseURL: "https://example.com/article", hiddenText: "")
         XCTAssertTrue(result.contains("Keep this notice"))

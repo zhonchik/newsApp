@@ -76,15 +76,18 @@ actor FeedService {
         #endif
         guard let resource = bundle.url(forResource: "Readability", withExtension: "js") else { throw URLError(.fileDoesNotExist) }
         let library = try String(contentsOf: resource, encoding: .utf8)
-        let encoded = String(data: try JSONSerialization.data(withJSONObject: [page, ContentRules.adSelector, ContentRules.bannerLinkPattern]), encoding: .utf8)!
+        let encoded = String(data: try JSONSerialization.data(withJSONObject: [page, ContentRules.adSelector, ContentRules.adLabels, ContentRules.bannerLinkPattern]), encoding: .utf8)!
         let script = library + """
 
-        const [page, adSelector, bannerLinkPattern] = \(encoded);
+        const [page, adSelector, adLabels, bannerLinkPattern] = \(encoded);
         const doc = new DOMParser().parseFromString(page, 'text/html');
         const base = doc.createElement('base');
         base.href = document.baseURI;
         doc.head.appendChild(base);
         for (const ad of doc.querySelectorAll(adSelector)) ad.remove();
+        for (const element of doc.querySelectorAll('[aria-label]')) {
+          if (adLabels.includes(element.getAttribute('aria-label').trim().toLowerCase())) element.remove();
+        }
         const bannerLink = new RegExp(bannerLinkPattern, 'i');
         for (const link of doc.querySelectorAll('a[href]:has(img)')) {
           if (!link.textContent.trim() && bannerLink.test(link.getAttribute('href'))) link.remove();

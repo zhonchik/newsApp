@@ -12,6 +12,17 @@ public enum MediaRequest {
         guard let raw = parts.string, let normalized = MediaURL.resolve(raw) else { return nil }
         return URL(string: normalized)
     }
+    public static func displayImageRequest(_ url: URL) -> (url: URL, width: Int)? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == "reader-image",
+              let query = parts.percentEncodedQuery else { return nil }
+        let fields = query.split(separator: "&", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let first = fields.first, let width = Int(first), (1...4096).contains(width) else { return nil }
+        parts.scheme = "reader-media"
+        parts.percentEncodedQuery = fields.count == 2 ? String(fields[1]) : nil
+        guard let cached = parts.url, let source = remoteURL(cached) else { return nil }
+        return (source, width)
+    }
+
     /// A single HTTP byte range, including suffix and open-ended requests.
     public static func range(_ header: String?, size: Int) -> Range<Int>? {
         guard size > 0 else { return nil }

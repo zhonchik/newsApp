@@ -15,6 +15,34 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertTrue(result.contains("https://images.example/"))
         XCTAssertFalse(result.contains("https://cdn.example.com/"))
     }
+    func testCaptionedPhotoReplacesRepeatedPreviewRendition() throws {
+        let body = """
+        <img src="https://cdn.example.com/render/320x0/photos/cover.jpg">
+        <p>Full story</p>
+        <figure><img src="https://cdn.example.com/render/1280x0/photos/cover.jpg"><figcaption>The cover photo</figcaption></figure>
+        """
+        let result = try ReaderContent.html(body: body, feed: feed, baseURL: base)
+        XCTAssertEqual(result.components(separatedBy: "<img").count, 2)
+        XCTAssertTrue(result.contains("src=\"https://cdn.example.com/photos/cover.jpg\""))
+        XCTAssertTrue(result.contains("<figcaption>"))
+        XCTAssertTrue(result.contains("The cover photo"))
+        XCTAssertFalse(result.contains("/render/"))
+    }
+
+    func testSizedPreviewAndBodyPhotoMatchWithoutTheOriginalURL() throws {
+        let preview = "https://cdn.example.com/render/320x0/photos/cover.jpg"
+        let fullSize = "https://cdn.example.com/render/1280x0/photos/cover.jpg"
+        let other = "https://cdn.example.com/render/1280x0/other/cover.jpg"
+        let result = try ReaderContent.html(
+            body: "<p>Story</p><img src='\(fullSize)'><img src='\(other)'>",
+            feed: "<img src='\(preview)'>", baseURL: base
+        )
+        XCTAssertFalse(result.contains(preview))
+        XCTAssertTrue(result.contains(fullSize))
+        XCTAssertTrue(result.contains(other))
+        XCTAssertEqual(result.components(separatedBy: "<img").count, 3)
+    }
+
     func testLeadPhotoSurvivesUnrelatedExtractedImages() throws {
         let photo = "https://cdn.example.com/photos/cover-share.png"
         let result = try ReaderContent.html(body: "<img src='https://assets.example/logo.svg'><p>Full story</p>", feed: "<img src='\(photo)'><p>Summary</p>", baseURL: "https://publisher.example/news/article")

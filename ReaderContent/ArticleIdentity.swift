@@ -14,6 +14,6 @@ public enum ArticleIdentity {
     }
     public static func imageKey(_ raw: String) -> String {
         guard let url = URL(string: raw) else { return raw }
-        return url.path
+        return MediaURL.imagePath(url)
     }
 }

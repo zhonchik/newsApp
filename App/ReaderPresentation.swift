@@ -31,7 +31,21 @@ enum ReaderPresentation {
           const key = document.documentElement.getAttribute('data-reader-key');
           if (!key) return;
           window.webkit.messageHandlers.readerReady.postMessage(key);
-          for (const element of document.querySelectorAll('img[data-reader-src],iframe[data-reader-src]')) {
+          const photos = document.querySelectorAll('img[data-reader-src]');
+          const updatePhotos = () => {
+            const column = document.querySelector('article')?.clientWidth || window.innerWidth;
+            const pixels = Math.min(4096, Math.max(1, column * window.devicePixelRatio));
+            const width = Math.ceil(pixels / 128) * 128;
+            for (const photo of photos) {
+              const original = new URL(photo.dataset.readerSrc);
+              original.protocol = 'reader-image:';
+              original.search = '?' + width + (original.search ? '&' + original.search.slice(1) : '');
+              if (photo.getAttribute('src') !== original.href) photo.src = original.href;
+            }
+          };
+          updatePhotos();
+          window.addEventListener('resize', updatePhotos);
+          for (const element of document.querySelectorAll('iframe[data-reader-src]')) {
             element.setAttribute('src', element.getAttribute('data-reader-src'));
             element.removeAttribute('data-reader-src');
           }

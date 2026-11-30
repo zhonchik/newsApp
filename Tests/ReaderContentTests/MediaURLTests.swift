@@ -2,6 +2,15 @@ import XCTest
 @testable import ReaderContent
 
 final class MediaURLTests: XCTestCase {
+    func testDisplayImageRequestPreservesOriginalQuery() throws {
+        let resized = try XCTUnwrap(URL(string: "reader-image://cdn.example.com/photo.jpg?768&auth=a%2Fb&width=123"))
+        let request = try XCTUnwrap(MediaRequest.displayImageRequest(resized))
+        XCTAssertEqual(request.width, 768)
+        XCTAssertEqual(request.url.absoluteString, "https://cdn.example.com/photo.jpg?auth=a%2Fb&width=123")
+        let invalid = try XCTUnwrap(URL(string: "reader-image://cdn.example.com/photo.jpg?9000"))
+        XCTAssertNil(MediaRequest.displayImageRequest(invalid))
+    }
+
     private let path = "/gallery/2026/photo.jpg"
     private var correct: String { "https://cdn.example.com" + path }
     private var malformed: String { "https://cdn.example.com" + correct }
