@@ -119,28 +119,34 @@ actor MediaCache {
         }
         return media
     }
-    private func hasCachedMedia(_ url: String) -> Bool {
+    private func mediaFile(_ url: String) -> URL {
         let name = SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = directory.appendingPathComponent(name)
+        return directory.appendingPathComponent(name)
+    }
+    private func cachedEntry(_ file: URL) -> Entry? {
+        guard let data = try? Data(contentsOf: file.appendingPathExtension("json")),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              FileManager.default.fileExists(atPath: file.path) else { return nil }
+        touch(file)
+        return Entry(file: file, mime: entry.mime, size: entry.size)
+    }
+    private func touch(_ file: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+    }
+    private func hasCachedMedia(_ url: String) -> Bool {
+        let file = mediaFile(url)
         return FileManager.default.fileExists(atPath: file.path)
             && FileManager.default.fileExists(atPath: file.appendingPathExtension("json").path)
     }
     func cachedFile(for url: URL) -> URL? {
         guard let raw = MediaURL.resolve(url.absoluteString), hasCachedMedia(raw) else { return nil }
-        let name = SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(name)
+        return mediaFile(raw)
     }
     func entry(for requestedURL: URL, force: Bool = false) async throws -> Entry {
         guard let normalized = MediaURL.resolve(requestedURL.absoluteString), let url = URL(string: normalized) else { throw URLError(.badURL) }
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = directory.appendingPathComponent(name)
+        let file = mediaFile(normalized)
         let metadata = file.appendingPathExtension("json")
-        if !force, let data = try? Data(contentsOf: metadata), let entry = try? JSONDecoder().decode(Entry.self, from: data),
-           FileManager.default.fileExists(atPath: file.path) {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-            // App updates can move the sandbox; never reuse an old absolute path.
-            return Entry(file: file, mime: entry.mime, size: entry.size)
-        }
+        if !force, let entry = cachedEntry(file) { return entry }
         if let task = pending[url] { return try await task.value }
         // A forced refresh keeps the previous offline copy until replacement succeeds.
         if !force {
@@ -159,11 +165,22 @@ actor MediaCache {
     }
 
     func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
-        let original = try await entry(for: url)
         let width = Self.imageWidth(Double(pixelWidth))
-        guard width > 0, ["image/jpeg", "image/png"].contains(original.mime) else { return original }
-        let file = directory.appendingPathComponent(original.file.lastPathComponent + "-w" + String(width))
-        if let size = cachedRenditionSize(file) { return Entry(file: file, mime: original.mime, size: size) }
+        guard width > 0, let normalized = MediaURL.resolve(url.absoluteString) else { return try await entry(for: url) }
+        let source = mediaFile(normalized)
+        let file = directory.appendingPathComponent(source.lastPathComponent + "-w" + String(width))
+        if let rendition = cachedEntry(file) {
+            touch(source)
+            return rendition
+        }
+
+        let original = try await entry(for: url)
+        guard ["image/jpeg", "image/png"].contains(original.mime) else { return original }
+        if let size = cachedRenditionSize(file) {
+            let rendition = Entry(file: file, mime: original.mime, size: size)
+            try? JSONEncoder().encode(rendition).write(to: file.appendingPathExtension("json"), options: .atomic)
+            return rendition
+        }
         guard let inode = sourceInode(original.file) else { return original }
         let key = RenditionKey(file: file, sourceInode: inode)
         let existing = pendingRenditions[key]
@@ -179,11 +196,13 @@ actor MediaCache {
         if let size = cachedRenditionSize(file) { return Entry(file: file, mime: original.mime, size: size) }
         guard let encoded, encoded.count + original.size + 4096 <= limit else { return original }
         do {
+            let rendition = Entry(file: file, mime: original.mime, size: encoded.count)
             try encoded.write(to: file, options: .atomic)
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: original.file.path)
+            try JSONEncoder().encode(rendition).write(to: file.appendingPathExtension("json"), options: .atomic)
+            touch(original.file)
             try trim()
             guard FileManager.default.fileExists(atPath: file.path) else { return original }
-            return Entry(file: file, mime: original.mime, size: encoded.count)
+            return rendition
         } catch {
             return original
         }
@@ -242,6 +261,11 @@ actor MediaCache {
               let mime = response.mimeType, mime.hasPrefix("image/") || mime.hasPrefix("video/") else { throw URLError(.badServerResponse) }
         let count = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
         guard count > 0, count <= min(80 * 1024 * 1024, limit - 4096) else { throw URLError(.dataLengthExceedsMaximum) }
+        if mime.hasPrefix("image/"), let existing = cachedEntry(file),
+           existing.mime == mime, existing.size == count,
+           FileManager.default.contentsEqual(atPath: file.path, andPath: temporary.path) {
+            return existing
+        }
         if FileManager.default.fileExists(atPath: file.path) {
             _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
         } else { try FileManager.default.moveItem(at: temporary, to: file) }

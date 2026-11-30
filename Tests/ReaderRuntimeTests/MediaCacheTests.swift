@@ -35,11 +35,22 @@ final class MediaCacheTests: XCTestCase {
             XCTAssertEqual(image.width, width)
             XCTAssertEqual(image.height, width / 2)
         }
-        let reopened = MediaCache(directory: root, limitBytes: 1024 * 1024)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let reopened = MediaCache(directory: root, limitBytes: 1024 * 1024, session: session)
         let reused = try await reopened.displayImage(for: url, pixelWidth: 250)
         XCTAssertEqual(reused.file, portrait.file)
         let untouched = try await reopened.entry(for: url)
         XCTAssertEqual(try Data(contentsOf: untouched.file), original)
+
+        // The cache can evict the original separately from a display copy.
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.removeItem(at: file.appendingPathExtension("json"))
+        let offline = try await reopened.displayImage(for: url, pixelWidth: 640)
+        XCTAssertEqual(offline.file, landscape.file)
+        XCTAssertEqual(offline.mime, "image/jpeg")
     }
 
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {

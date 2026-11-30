@@ -334,15 +334,18 @@ import os
         articleError = nil
         do {
             let content = try await preparation.prepare(link, force: true)
-            var imageError: Error?
-            do { try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url, force: true) }
-            catch { imageError = error }
             guard selection == key, !Task.isCancelled else { return }
             document = ReaderDocument(link, content: content)
             history.update(document!); saveHistory()
             renderVersion += 1
             updateFailed = false
-            updateMessage = imageError == nil ? "Article updated" : "Article updated · some images are unavailable"
+            updateMessage = "Article updated"
+            do { try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url) }
+            catch {
+                if selection == key, !Task.isCancelled {
+                    updateMessage = "Article updated · some images are unavailable"
+                }
+            }
         } catch {
             updateFailed = true; updateMessage = error.localizedDescription
             // Keep the cached page usable when a forced reload fails.
