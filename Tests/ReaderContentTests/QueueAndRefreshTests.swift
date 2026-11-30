@@ -30,6 +30,28 @@ final class QueueAndRefreshTests: XCTestCase {
             XCTFail("Expected failure")
         } catch { XCTAssertEqual(attempts, 1) }
     }
+    func testExplicitOriginalAndLargestResponsiveImage() throws {
+        let body = """
+        <a href="/full.jpg"><img src="/preview.jpg" width="100" height="60" alt="Photo"></a>
+        <img src="/small.jpg" srcset="/medium.jpg 600w, /large.jpg 2400w" alt="Responsive">
+        <a href="/story"><img src="/unchanged.jpg"></a>
+        """
+        let html = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.org/article")
+        XCTAssertTrue(html.contains("src=\"https://example.org/full.jpg\""))
+        XCTAssertTrue(html.contains("src=\"https://example.org/large.jpg\""))
+        XCTAssertTrue(html.contains("src=\"https://example.org/unchanged.jpg\""))
+        XCTAssertFalse(html.contains("preview.jpg"))
+        XCTAssertFalse(html.contains("width=\"100\""))
+        XCTAssertTrue(html.contains("alt=\"Photo\""))
+    }
+
+    func testInvalidResponsiveAlternativesKeepSource() throws {
+        for srcset in ["javascript:alert(1) 2x", "/a.jpg 2x, /b.jpg 600w", "/a.jpg -1w"] {
+            let html = try ReaderContent.html(body: "<img src='/preview.jpg' srcset='\(srcset)'>", feed: "", baseURL: "https://example.org/article")
+            XCTAssertTrue(html.contains("src=\"https://example.org/preview.jpg\""))
+        }
+    }
+
     func testLinkedArticleImageUsesOriginalFromFeed() throws {
         let original = "https://cdn.example.com/photos/My%20Photo.jpg?version=2"
         let body = "<a href='/related-story'><img src='https://cdn.example.com/render/hash/400x0/photos/My%20Photo.jpg?lossy' alt='Photo'></a><p>Story</p>"

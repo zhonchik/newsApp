@@ -38,7 +38,7 @@ actor MediaCache {
     func formattedBody(_ article: ReaderDocument, hiddenText: String) throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-2", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-3", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }

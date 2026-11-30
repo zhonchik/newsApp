@@ -7,6 +7,30 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    @MainActor func testWebArticleFontIsConsistentAcrossContentTypes() async throws {
+        let view = WKWebView()
+        let html = """
+        <html><head><style>\(ReaderAppearance.stylesheet(.saved()))</style></head><body>
+        <article><p id="paragraph">English and русский текст</p><h2 id="heading">Heading</h2>
+        <table><tr><td id="cell">Table text</td></tr></table>
+        <figure><figcaption id="caption">Caption</figcaption></figure>
+        <blockquote id="quote">Quoted text</blockquote><strong id="strong">Emphasis</strong>
+        <header id="header">Article introduction</header></article></body></html>
+        """
+        view.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await view.evaluateJavaScript("!!document.getElementById('paragraph')")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let families = try await view.evaluateJavaScript("['paragraph','heading','cell','caption','quote','strong','header'].map(id => getComputedStyle(document.getElementById(id)).fontFamily)")
+        let values = try XCTUnwrap(families as? [String])
+        XCTAssertEqual(values.count, 7)
+        XCTAssertTrue(values[0].contains("ui-serif"))
+        XCTAssertEqual(Set(values).count, 1, "Every article element must use the selected serif family")
+        let weight = try await view.evaluateJavaScript("getComputedStyle(document.getElementById('strong')).fontWeight")
+        XCTAssertEqual(weight as? String, "700")
+    }
+
     func testBodyWeightAcrossThemesAndContrastSettings() {
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: false, increasedContrast: false), 400)
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: false, increasedContrast: true), 400)
@@ -15,12 +39,12 @@ final class NativeLayoutTests: XCTestCase {
     }
 
     @MainActor func testNativeReaderRestoresSavedScrollOffset() async throws {
-        let document = ReaderDocument(url: URL(string: "https://publisher.example/story")!, title: "Long article", html: "")
-        let body = NativeArticleBody(blocks: (0..<80).map { index in
-            .text(.paragraph, [NativeArticleBody.Run(text: "Paragraph \(index). A long article keeps its reading position when reopened.")])
-        })
+        let html = (0..<80).map { "<p>Paragraph \($0). A long article keeps its reading position when reopened.</p>" }.joined()
+        let document = ReaderDocument(url: URL(string: "https://publisher.example/story")!, title: "Long article", html: html)
+        let page = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0))
+        let body = try XCTUnwrap(page.displayBody)
         let host = NSHostingView(rootView: NativeArticleView(content: body, article: document, palette: .saved(),
-            onDisplay: {}, reload: {}, move: { _ in }, initialOffset: 420))
+            onDisplay: {}, reload: {}, move: { _ in }, displayText: page.displayText, initialOffset: 420))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderFrontRegardless()
         defer { window.orderOut(nil) }
@@ -65,8 +89,8 @@ final class NativeLayoutTests: XCTestCase {
             let page = await ReaderPage.prepare(input, cache: cache)
             let laidOut = expectation(description: "Native article laid out")
             laidOut.assertForOverFulfill = false
-            let view = NativeArticleView(content: try XCTUnwrap(page.nativeBody), article: doc, palette: input.palette,
-                                         onDisplay: { laidOut.fulfill() }, reload: {}, move: { _ in }, cache: cache)
+            let view = NativeArticleView(content: try XCTUnwrap(page.displayBody), article: doc, palette: input.palette,
+                                         onDisplay: { laidOut.fulfill() }, reload: {}, move: { _ in }, displayText: page.displayText, imageRatios: page.imageRatios, cache: cache)
             let host = NSHostingView(rootView: view)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 390, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
