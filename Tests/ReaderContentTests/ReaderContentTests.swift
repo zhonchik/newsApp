@@ -26,7 +26,7 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertTrue(result.contains("src=\"https://cdn.example.com/photos/cover.jpg\""))
         XCTAssertTrue(result.contains("<figcaption>"))
         XCTAssertTrue(result.contains("The cover photo"))
-        XCTAssertFalse(result.contains("/render/"))
+        XCTAssertTrue(result.contains("data-reader-preview=\"https://cdn.example.com/render/1280x0/photos/cover.jpg\""))
     }
 
     func testSizedPreviewAndBodyPhotoMatchWithoutTheOriginalURL() throws {

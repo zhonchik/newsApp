@@ -2,10 +2,12 @@ import Foundation
 import SwiftSoup
 
 public enum ContentRules {
-    public static let revision = 12
+    public static let revision = 13
 
     public static let adSelector = ".ad, .ads, .advertisement, .ad-banner, .adv-banner, [id^=ad-banner-], [id^=adv-banner-], [data-ad], [data-ad-client], [data-ad-slot], [data-erid], [data-ad-unit], [data-ad-placement], ins.adsbygoogle, ad-banner, ad-slot"
     public static let adLabels = ["advertisement", "реклама"]
+    public static let adDisclosureSelector = "small, span, p, div, figcaption"
+    public static let adBlockSelector = "aside, [role=complementary], figure, section, div"
     public static let bannerLinkPattern = #"^[^?#]*\?(?:[^&#]*&)*(?:utm_medium=[^&#]*banner[^&#]*|erid=[^&#]+)(?:[&#]|$)"#
 
     public static func isTelegram(_ url: String) -> Bool { URL(string: url)?.host?.lowercased() == "t.me" }
@@ -23,9 +25,20 @@ public enum ContentRules {
             let label = try element.attr("aria-label").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if adLabels.contains(label) { try element.remove() }
         }
-        for link in try document.select("a[href]:has(img)") {
-            if try link.text().isEmpty,
-               try link.attr("href").range(of: bannerLinkPattern, options: [.regularExpression, .caseInsensitive]) != nil {
+        let banner = try NSRegularExpression(pattern: bannerLinkPattern, options: .caseInsensitive)
+        for label in try document.select(adDisclosureSelector) {
+            guard let block = label.parent(), try block.iS(adBlockSelector),
+                  adLabels.contains(try label.text().lowercased()),
+                  try block.select("a[href]").contains(where: { link in
+                      guard try !link.select("img, video, picture").isEmpty() else { return false }
+                      let href = try link.attr("href")
+                      return banner.firstMatch(in: href, range: NSRange(href.startIndex..., in: href)) != nil
+                  }) else { continue }
+            try block.remove()
+        }
+        for link in try document.select("a[href]:has(img)") where try link.text().isEmpty {
+            let href = try link.attr("href")
+            if banner.firstMatch(in: href, range: NSRange(href.startIndex..., in: href)) != nil {
                 try link.remove()
             }
         }

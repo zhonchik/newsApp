@@ -42,6 +42,32 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: untouched.file), original)
     }
 
+    func testCachedPublisherPreviewCanDisplayWithoutFetchingOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try XCTUnwrap(URL(string: "https://example.org/full.jpg"))
+        let preview = try XCTUnwrap(URL(string: "https://example.org/medium.jpg"))
+        let name = SHA256.hash(data: Data(preview.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        try Data([1, 2, 3]).write(to: file)
+        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: 3)
+        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let cache = MediaCache(directory: root, session: session)
+
+        let displayed = try await cache.displayImage(for: original, pixelWidth: 512, preview: preview)
+        XCTAssertEqual(displayed.file, file)
+        let cachedOriginal = await cache.cachedFile(for: original)
+        XCTAssertNil(cachedOriginal)
+        let html = try await cache.rewrite("<img src='\(original)' data-reader-preview='\(preview)'>")
+        XCTAssertTrue(html.contains("data-reader-src=\"reader-media://example.org/full.jpg\""))
+        XCTAssertTrue(html.contains("data-reader-preview=\"reader-media://example.org/medium.jpg\""))
+    }
+
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

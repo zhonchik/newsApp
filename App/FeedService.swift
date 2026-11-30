@@ -76,10 +76,10 @@ actor FeedService {
         #endif
         guard let resource = bundle.url(forResource: "Readability", withExtension: "js") else { throw URLError(.fileDoesNotExist) }
         let library = try String(contentsOf: resource, encoding: .utf8)
-        let encoded = String(data: try JSONSerialization.data(withJSONObject: [page, ContentRules.adSelector, ContentRules.adLabels, ContentRules.bannerLinkPattern]), encoding: .utf8)!
+        let encoded = String(data: try JSONSerialization.data(withJSONObject: [page, ContentRules.adSelector, ContentRules.adLabels, ContentRules.adDisclosureSelector, ContentRules.adBlockSelector, ContentRules.bannerLinkPattern]), encoding: .utf8)!
         let script = library + """
 
-        const [page, adSelector, adLabels, bannerLinkPattern] = \(encoded);
+        const [page, adSelector, adLabels, adDisclosureSelector, adBlockSelector, bannerLinkPattern] = \(encoded);
         const doc = new DOMParser().parseFromString(page, 'text/html');
         const base = doc.createElement('base');
         base.href = document.baseURI;
@@ -89,6 +89,12 @@ actor FeedService {
           if (adLabels.includes(element.getAttribute('aria-label').trim().toLowerCase())) element.remove();
         }
         const bannerLink = new RegExp(bannerLinkPattern, 'i');
+        for (const label of doc.querySelectorAll(adDisclosureSelector)) {
+          const block = label.parentElement;
+          if (!block?.matches(adBlockSelector) || !adLabels.includes(label.textContent.trim().toLowerCase())) continue;
+          if ([...block.querySelectorAll('a[href]:has(img, video, picture)')]
+            .some(link => bannerLink.test(link.getAttribute('href')))) block.remove();
+        }
         for (const link of doc.querySelectorAll('a[href]:has(img)')) {
           if (!link.textContent.trim() && bannerLink.test(link.getAttribute('href'))) link.remove();
         }

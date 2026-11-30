@@ -45,6 +45,25 @@ final class ContentRulesTests: XCTestCase {
         XCTAssertTrue(result.contains("the reference"))
     }
 
+    func testDisclosureRemovesTheEntireTrackedMediaBlock() throws {
+        let body = """
+        <article>
+        <p>First paragraph</p>
+        <div><small>Реклама</small><h2>Sponsored headline</h2>
+        <a href="https://ads.example/offer?erid=token"><img src="/sponsored.jpg">Visit the advertiser</a></div>
+        <aside><p>Реклама</p><p>Publisher's glossary definition.</p></aside>
+        <p>Last paragraph</p>
+        </article>
+        """
+        let result = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.com/story")
+        XCTAssertFalse(result.contains("Sponsored headline"))
+        XCTAssertFalse(result.contains("Visit the advertiser"))
+        XCTAssertFalse(result.contains("sponsored.jpg"))
+        XCTAssertTrue(result.contains("First paragraph"))
+        XCTAssertTrue(result.contains("Publisher's glossary definition."))
+        XCTAssertTrue(result.contains("Last paragraph"))
+    }
+
     func testEmptyFilterKeepsOriginalText() throws {
         let result = try ReaderContent.html(body: "<p>Keep this notice</p>", feed: "", baseURL: "https://example.com/article", hiddenText: "")
         XCTAssertTrue(result.contains("Keep this notice"))

@@ -119,8 +119,8 @@ struct NativeArticleView: View {
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])
         case .image(let url, let alt, let link, let original):
             if let link {
-                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
-            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
+                Link(destination: link) { ArticlePhoto(url: url, alt: alt, preview: content.imagePreviews?[url], originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
+            } else { ArticlePhoto(url: url, alt: alt, preview: content.imagePreviews?[url], originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
         case .video(let url, let poster):
             ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
@@ -134,6 +134,7 @@ struct NativeArticleView: View {
 private struct ArticlePhoto: View {
     let url: URL
     let alt: String
+    var preview: URL? = nil
     var originalSize = false
     var aspectRatio: Double = 16 / 9
     let pixelWidth: Int
@@ -143,6 +144,7 @@ private struct ArticlePhoto: View {
     private struct Request: Equatable {
         let url: URL
         let width: Int
+        let preview: URL?
     }
 
     var body: some View {
@@ -158,11 +160,11 @@ private struct ArticlePhoto: View {
                 } else { ProgressView() }
             }
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
-        .task(id: Request(url: url, width: pixelWidth)) {
+        .task(id: Request(url: url, width: pixelWidth, preview: preview)) {
             guard pixelWidth > 0 else { return }
             failed = false
             do {
-                let entry = try await cache.displayImage(for: url, pixelWidth: pixelWidth)
+                let entry = try await cache.displayImage(for: url, pixelWidth: pixelWidth, preview: preview)
                 let image = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
                     // Decode the selected cached file at its stored dimensions and apply EXIF orientation.

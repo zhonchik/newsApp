@@ -12,6 +12,12 @@ actor MediaCache {
     static let shared = MediaCache()
     struct Entry: Codable, Sendable { let file: URL; let mime: String; let size: Int }
     private var pending: [URL: Task<Entry, Error>] = [:]
+    private struct RenditionKey: Hashable {
+        let file: URL
+        let sourceInode: UInt64
+    }
+    private let renditionEncoder = RenditionEncoder()
+    private var pendingRenditions: [RenditionKey: Task<Data?, Never>] = [:]
     private let directory: URL
     private let limitOverride: Int?
     init(directory: URL? = nil, limitBytes: Int? = nil, session: URLSession? = nil) {
@@ -40,7 +46,7 @@ actor MediaCache {
     func formattedBody(_ article: ReaderDocument, hiddenText: String) throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-4", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-5", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -92,6 +98,10 @@ actor MediaCache {
                 else {
                     try image.removeAttr(attr)
                     try image.attr("data-reader-" + attr, source)
+                    if attr == "src", let preview = MediaRequest.cachedURL(try image.attr("data-reader-preview")) {
+                        if cached { try image.removeAttr("data-reader-preview") }
+                        else { try image.attr("data-reader-preview", preview) }
+                    }
                 }
             }
             if image.tagName() == "img" { try image.attr("loading", "lazy").attr("decoding", "async") }
@@ -152,50 +162,81 @@ actor MediaCache {
         return Int((min(pixels, 4096) / 128).rounded(.up)) * 128
     }
 
-    func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
+    func displayImage(for url: URL, pixelWidth: Int, preview: URL? = nil) async throws -> Entry {
+        if let preview, preview != url, cachedFile(for: url) == nil {
+            do { return try await entry(for: preview) }
+            catch { try Task.checkCancellation() }
+        }
         let original = try await entry(for: url)
         let width = Self.imageWidth(Double(pixelWidth))
         guard width > 0, ["image/jpeg", "image/png"].contains(original.mime) else { return original }
         let file = directory.appendingPathComponent(original.file.lastPathComponent + "-w" + String(width))
-        let timestamp = [FileAttributeKey.modificationDate: Date()]
-        if let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 {
-            try? FileManager.default.setAttributes(timestamp, ofItemAtPath: file.path)
-            return Entry(file: file, mime: original.mime, size: size)
+        if let size = cachedRenditionSize(file) { return Entry(file: file, mime: original.mime, size: size) }
+        guard let inode = sourceInode(original.file) else { return original }
+        let key = RenditionKey(file: file, sourceInode: inode)
+        let existing = pendingRenditions[key]
+        let encoder = renditionEncoder
+        let task = existing ?? Task.detached(priority: .utility) {
+            await encoder.encode(original, width: width)
         }
-        guard let source = CGImageSourceCreateWithURL(original.file as CFURL, nil),
-              CGImageSourceGetCount(source) == 1,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
-              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
-              pixelWidth > 0, pixelHeight > 0 else { return original }
-        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
-        let displayedWidth = (5...8).contains(orientation) ? pixelHeight : pixelWidth
-        guard displayedWidth > width else { return original }
-        let longestSide = min(8192, (Double(max(pixelWidth, pixelHeight)) * Double(width) / Double(displayedWidth)).rounded(.up))
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(longestSide),
-            kCGImageSourceShouldCacheImmediately: true
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return original }
-        let data = NSMutableData()
-        let jpeg = original.mime == "image/jpeg"
-        let type = jpeg ? UTType.jpeg : UTType.png
-        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
-        else { return original }
-        let encoding: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] : [:]
-        CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
-        guard CGImageDestinationFinalize(destination), data.length > 0, data.length < original.size,
-              data.length + original.size + 4096 <= limit else { return original }
+        pendingRenditions[key] = task
+        defer { if existing == nil { pendingRenditions[key] = nil } }
+        let encoded = await task.value
+        // A refresh may have replaced the file during encoding.
+        guard sourceInode(original.file) == inode else { return try await entry(for: url) }
+        if let size = cachedRenditionSize(file) { return Entry(file: file, mime: original.mime, size: size) }
+        guard let encoded, encoded.count + original.size + 4096 <= limit else { return original }
         do {
-            try (data as Data).write(to: file, options: .atomic)
+            try encoded.write(to: file, options: .atomic)
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: original.file.path)
             try trim()
             guard FileManager.default.fileExists(atPath: file.path) else { return original }
-            return Entry(file: file, mime: original.mime, size: data.length)
+            return Entry(file: file, mime: original.mime, size: encoded.count)
         } catch {
             return original
+        }
+    }
+
+    private func cachedRenditionSize(_ file: URL) -> Int? {
+        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return size
+    }
+
+    private func sourceInode(_ file: URL) -> UInt64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
+    // Keep encoding off the cache actor and limit peak image memory.
+    private actor RenditionEncoder {
+        func encode(_ original: Entry, width: Int) -> Data? {
+            guard let source = CGImageSourceCreateWithURL(original.file as CFURL, nil),
+                  CGImageSourceGetCount(source) == 1,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                  pixelWidth > 0, pixelHeight > 0 else { return nil }
+            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+            let displayedWidth = (5...8).contains(orientation) ? pixelHeight : pixelWidth
+            guard displayedWidth > width else { return nil }
+            let longestSide = min(8192, (Double(max(pixelWidth, pixelHeight)) * Double(width) / Double(displayedWidth)).rounded(.up))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(longestSide),
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+            let data = NSMutableData()
+            let jpeg = original.mime == "image/jpeg"
+            let type = jpeg ? UTType.jpeg : UTType.png
+            guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
+            else { return nil }
+            let encoding: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] : [:]
+            CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
+            guard CGImageDestinationFinalize(destination), data.length > 0, data.length < original.size else { return nil }
+            return data as Data
         }
     }
 
@@ -292,25 +333,29 @@ actor MediaCache {
     }
     /// Subscription refresh warms images/posters, never video data.
     func prefetchImages(_ html: String, feed: String = "", baseURL: String, force: Bool = false) async throws {
-        let fallback = try SwiftSoup.parse(feed, baseURL)
-        try ContentRules.removeAds(from: fallback)
-        let feedSources = try fallback.select("img[src]").compactMap { image in
-            MediaURL.resolve(try image.attr("src"), baseURL: baseURL)
+        let rendered = try ReaderContent.html(body: html, feed: feed, baseURL: baseURL)
+        let doc = try SwiftSoup.parseBodyFragment(rendered)
+        var previews: [URL] = []
+        var originals: [URL] = []
+        var seenPreviews = Set<URL>()
+        var seenOriginals = Set<URL>()
+        for image in try doc.select("img[src], video[poster]") {
+            let attr = image.tagName() == "img" ? "src" : "poster"
+            guard let original = MediaURL.resolve(try image.attr(attr), baseURL: baseURL).flatMap(URL.init(string:)) else { continue }
+            if seenOriginals.insert(original).inserted { originals.append(original) }
+            if (force || cachedFile(for: original) == nil),
+               let preview = MediaURL.resolve(try image.attr("data-reader-preview")).flatMap(URL.init(string:)),
+               seenPreviews.insert(preview).inserted { previews.append(preview) }
         }
-        let doc = try SwiftSoup.parse(html, baseURL)
-        try ContentRules.removeAds(from: doc)
-        var urls = Set<URL>()
-        for image in try doc.select("img[src], video[poster]").array() + fallback.select("img[src], video[poster]").array() {
-            let isImage = image.tagName() == "img"
-            guard let source = MediaURL.resolve(try image.attr(isImage ? "src" : "poster"), baseURL: baseURL) else { continue }
-            let original = isImage ? MediaURL.originalImage(for: source, in: feedSources) : nil
-            if let url = URL(string: original ?? source) { urls.insert(url) }
-        }
-        // Bound concurrency and memory; URLSession downloads to temporary files.
-        var failure: Error?
-        for url in urls.sorted(by: { $0.absoluteString < $1.absoluteString }) {
+        var warmed = Set<URL>()
+        for preview in previews {
             try Task.checkCancellation()
-            do { _ = try await entry(for: url, force: force) }
+            if (try? await entry(for: preview, force: force)) != nil { warmed.insert(preview) }
+        }
+        var failure: Error?
+        for original in originals where !warmed.contains(original) || cachedFile(for: original) == nil {
+            try Task.checkCancellation()
+            do { _ = try await entry(for: original, force: force) }
             catch { failure = error }
         }
         if let failure { throw failure }
