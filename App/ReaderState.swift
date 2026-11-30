@@ -301,10 +301,12 @@ import os
         updateFailed = outcome.failed; updateMessage = outcome.message
         // Optional media failures do not turn a successful feed update red.
         // Cache work is lower priority and never gates initial article display.
-        cacheWarmup?.cancel()
+        guard !toCache.isEmpty else { return }
+        let previousWarmup = cacheWarmup
         let preparation = preparation
         let linksToCache = toCache
         cacheWarmup = Task.detached(priority: .utility) {
+            await previousWarmup?.value
             for link in linksToCache {
                 guard !Task.isCancelled else { return }
                 do {

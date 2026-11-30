@@ -330,12 +330,18 @@ actor MediaCache {
     }
 
     /// Feed imports yield between batches so reader media requests can run.
-    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) throws {
+    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) throws -> Set<String> {
         var changed = false
+        var revised = Set<String>()
         do {
             for (link, item) in batch {
                 try Task.checkCancellation()
-                if article(link.key)?.feedHTML == item.html { continue }
+                // Background comparisons must not count as reading the article for LRU eviction.
+                if let data = try? Data(contentsOf: articleFile(link.key)),
+                   let saved = try? JSONDecoder().decode(CachedArticle.self, from: data) {
+                    if saved.feedHTML == item.html { continue }
+                    revised.insert(link.key)
+                }
                 let body = CachedArticle(text: item.text, html: item.html, feedHTML: item.html, revision: revision)
                 try writeArticle(body, key: link.key)
                 changed = true
@@ -345,6 +351,7 @@ actor MediaCache {
             throw error
         }
         if changed { try trim() }
+        return revised
     }
 
     func migrateBatch(_ bodies: [(String, CachedArticle)]) throws -> Set<String> {

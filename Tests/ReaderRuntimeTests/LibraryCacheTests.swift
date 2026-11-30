@@ -188,12 +188,18 @@ final class LibraryCacheTests: XCTestCase {
         let saved = try XCTUnwrap(first.articles.first)
         let enriched = CachedArticle(text: "Offline copy", html: "<p>Full story</p>", feedHTML: items[0].html, revision: 42)
         try await cache.storeArticle(enriched, key: saved.key)
-        _ = try await worker.importItems(items + [item("extra")], subscriptionID: feed.id, cache: cache)
+        let arrivals = try await worker.importItems(items + [item("extra")], subscriptionID: feed.id, cache: cache)
+        XCTAssertEqual(arrivals.count, 1)
+        XCTAssertEqual(arrivals.first?.url, item("extra").url)
         let updated = try await worker.snapshot(previousIndices: first.indexByKey)
         XCTAssertEqual(updated.articles.count, 35)
         XCTAssertEqual(updated.addedCount, 1)
         let cached = await cache.article(saved.key)
         XCTAssertEqual(cached, enriched)
+        var changed = items[0]
+        changed.html += "<img src='/revised.jpg'>"
+        let revisions = try await worker.importItems([changed], subscriptionID: feed.id, cache: cache)
+        XCTAssertEqual(revisions.map(\.key), [saved.key])
     }
 
     @MainActor func testMigrationRetainsOfflineBodyWhenReplacementDoesNotFit() async throws {

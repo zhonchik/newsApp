@@ -154,6 +154,7 @@ import SwiftData
         var known = Dictionary(all.map { (ArticleIdentity.key(url: $0.url, fallback: $0.key), $0) }, uniquingKeysWith: { first, _ in first })
         var position = all.map(\.queuePosition).max() ?? 0
         var result: [(ArticleLink, RemoteArticle)] = []
+        var needsPrefetch = Set<String>()
         for item in items.sorted(by: { ($0.published, $0.id) < ($1.published, $1.id) }) {
             let key = ArticleIdentity.key(url: item.url, fallback: subscription.address + ":" + item.id)
             let article: Article
@@ -168,6 +169,7 @@ import SwiftData
                 article.text = ""; article.html = ""; article.feedHTML = ""
                 position += 1; article.queuePosition = position
                 context.insert(article); known[key] = article
+                needsPrefetch.insert(key)
             }
             result.append((ArticleLink(article, hiddenText: subscription.hiddenText), item))
         }
@@ -181,8 +183,9 @@ import SwiftData
         let batchSize = 16
         for start in stride(from: 0, to: result.count, by: batchSize) {
             let end = min(start + batchSize, result.count)
-            try await cache.storeFeedBodies(result[start..<end], revision: revision)
+            let revised = try await cache.storeFeedBodies(result[start..<end], revision: revision)
+            needsPrefetch.formUnion(revised)
         }
-        return result.map { $0.0 }
+        return result.compactMap { link, _ in needsPrefetch.remove(link.key) == nil ? nil : link }
     }
 }
