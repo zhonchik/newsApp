@@ -201,14 +201,28 @@ actor FeedService {
         // Readability can keep the story text while dropping a separate lead-photo container.
         const imageMeta = doc.head.querySelector('meta[property="og:image:secure_url"], meta[property="og:image"]')
           || doc.head.querySelector('meta[name="twitter:image"]');
-        const declaredPhoto = imageMeta?.content.trim();
+        let storyPhoto;
+        for (const script of doc.head.querySelectorAll('script[type="application/ld+json"]')) {
+          let data;
+          try { data = JSON.parse(script.textContent); } catch { continue; }
+          const records = Array.isArray(data) ? data : data?.['@graph'] || [data];
+          if (!Array.isArray(records)) continue;
+          const story = records.find(record => record && headline &&
+            normalizeTitle(record.headline) === headline &&
+            [record['@type']].flat().some(type => ['Article', 'NewsArticle', 'BlogPosting'].includes(type)));
+          const image = Array.isArray(story?.image) ? story.image[0] : story?.image;
+          const candidate = typeof image === 'string' ? image : image?.contentUrl || image?.url;
+          if (typeof candidate === 'string' && candidate.trim()) { storyPhoto = candidate; break; }
+        }
+        const declaredPhoto = storyPhoto || imageMeta?.content.trim();
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');
         result.innerHTML = parsed?.content || imageFallback;
-        if (declaredPhoto && result.textContent.trim() && !result.querySelector('img, picture, video')) {
+        if (declaredPhoto && result.textContent.trim() && (storyPhoto || !result.querySelector('img, picture, video'))) {
           let photo;
           try { photo = new URL(declaredPhoto, base.href); } catch {}
-          if (photo?.protocol === 'https:' && !photo.username && !photo.password) {
+          if (photo?.protocol === 'https:' && !photo.username && !photo.password &&
+              !Array.from(result.querySelectorAll('img[src]')).some(img => img.src === photo.href)) {
             const img = doc.createElement('img');
             img.src = photo.href;
             result.prepend(img);

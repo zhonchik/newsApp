@@ -14,6 +14,20 @@ final class ArticleExtractionTests: XCTestCase {
         XCTAssertTrue(result.contains("The survey findings follow."))
     }
 
+    func testArticleMetadataRestoresCoverAlongsideInlinePhotos() async throws {
+        let page = """
+        <head><script type="application/ld+json">
+        {"@type":"NewsArticle","headline":"Field report","image":{"url":"/cover.jpg"}}
+        </script></head><article><h1>Field report</h1><p>\(prose("Findings from the survey."))</p>
+        <figure><img src="/survey.jpg"><figcaption>Survey site</figcaption></figure></article>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/story")
+        let cover = try XCTUnwrap(result.range(of: "cover.jpg"))
+        let survey = try XCTUnwrap(result.range(of: "survey.jpg"))
+        XCTAssertLessThan(cover.lowerBound, survey.lowerBound)
+        XCTAssertTrue(result.contains("Survey site"))
+    }
+
     func testPublisherLeadImageFillsImageFreeExtraction() async throws {
         let story = "<article><h1>Race report</h1><p>\(prose("Race report text."))</p></article>"
         let metadata = "<meta property='og:image' content='/media/race.jpg'>"
