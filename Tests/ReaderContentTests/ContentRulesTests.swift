@@ -64,6 +64,19 @@ final class ContentRulesTests: XCTestCase {
         XCTAssertTrue(result.contains("Last paragraph"))
     }
 
+    func testStandalonePlaceholderBeforeLeadPhoto() throws {
+        for marker in ["<div><span>as</span></div>", "<p><img src='/placeholder' alt='as'></p>"] {
+            let body = "<header><p>Author</p></header>" + marker +
+                "<figure><img src='/story.jpg'><figcaption>Photo credit</figcaption></figure><p>Known as a monarch.</p>"
+            let result = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.com/story")
+            XCTAssertFalse(result.contains(">as<"))
+            XCTAssertFalse(result.contains("/placeholder"))
+            for retained in ["Author", "story.jpg", "Photo credit", "Known as a monarch."] {
+                XCTAssertTrue(result.contains(retained))
+            }
+        }
+    }
+
     func testEmptyFilterKeepsOriginalText() throws {
         let result = try ReaderContent.html(body: "<p>Keep this notice</p>", feed: "", baseURL: "https://example.com/article", hiddenText: "")
         XCTAssertTrue(result.contains("Keep this notice"))
