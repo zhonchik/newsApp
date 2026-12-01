@@ -20,17 +20,20 @@ final class ReaderContentTests: XCTestCase {
                     "https://another.example/image?id=1"]
         let body = (urls + [urls[0]]).map { "<img src='\($0)'>" }.joined()
         let result = try ReaderContent.html(body: body, feed: "", baseURL: base)
-        for url in urls { XCTAssertEqual(result.components(separatedBy: url).count, 2) }
+        XCTAssertEqual(result.components(separatedBy: urls[0]).count - 1, 2)
+        for url in urls.dropFirst() { XCTAssertEqual(result.components(separatedBy: url).count - 1, 1) }
     }
 
-    func testCaptionedPhotoReplacesRepeatedPreviewRendition() throws {
+    func testRepeatedPublisherRenditionsKeepBothPlacementsAndCaption() throws {
         let body = """
         <img src="https://cdn.example.com/render/320x0/photos/cover.jpg">
         <p>Full story</p>
         <figure><img src="https://cdn.example.com/render/1280x0/photos/cover.jpg"><figcaption>The cover photo</figcaption></figure>
         """
         let result = try ReaderContent.html(body: body, feed: feed, baseURL: base)
-        XCTAssertEqual(result.components(separatedBy: "<img").count, 2)
+        let placements = result.components(separatedBy: "Full story")
+        XCTAssertEqual(placements.count, 2)
+        for placement in placements { XCTAssertEqual(placement.components(separatedBy: "<img").count - 1, 1) }
         XCTAssertTrue(result.contains("src=\"https://cdn.example.com/photos/cover.jpg\""))
         XCTAssertTrue(result.contains("<figcaption>"))
         XCTAssertTrue(result.contains("The cover photo"))

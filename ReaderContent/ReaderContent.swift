@@ -18,7 +18,7 @@ public enum ReaderContent {
             return (image, source)
         }
         let feedSources = feedImages.map { $0.1 }
-        var seen: [String: Element] = [:]
+        var representedPreviews = Set<String>()
         for image in try document.select("img[src]") {
             guard let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL) else {
                 try image.remove()
@@ -26,24 +26,12 @@ public enum ReaderContent {
             }
             let original = MediaURL.originalImage(for: source, in: feedSources)
             let displaySource = original ?? source
-            let key = ArticleIdentity.imageKey(displaySource)
-            if let previous = seen[key] {
-                let caption = try image.parents().first { $0.tagName() == "figure" }?.select("figcaption").first()?.text()
-                let previousCaption = try previous.parents().first { $0.tagName() == "figure" }?.select("figcaption").first()?.text()
-                guard let caption, !caption.isEmpty, previousCaption?.isEmpty != false else {
-                    try image.remove()
-                    continue
-                }
-                try previous.remove()
-            }
-            seen[key] = image
+            if !feedImages.isEmpty { representedPreviews.insert(ArticleIdentity.previewKey(displaySource)) }
             try image.attr("src", displaySource)
             if original != nil { try image.attr("data-reader-original", "") }
         }
         var photos = ""
-        var representedPreviews = Set(seen.keys.map(ArticleIdentity.previewKey))
         for (image, source) in feedImages where representedPreviews.insert(ArticleIdentity.previewKey(source)).inserted {
-            seen[ArticleIdentity.imageKey(source)] = image
             try image.attr("src", source)
             photos += try image.outerHtml()
         }
