@@ -215,9 +215,24 @@ actor FeedService {
           if (typeof candidate === 'string' && candidate.trim()) { storyPhoto = candidate; break; }
         }
         const declaredPhoto = storyPhoto || imageMeta?.content.trim();
+        // Readability can discard the headline header while retaining the article body.
+        // Track this placement separately from later uses of the same image URL.
+        const storyHeader = heading?.closest('header');
+        const headerImage = primaryArticle?.contains(storyHeader) && declaredPhoto
+          ? Array.from(storyHeader.querySelectorAll('img[src]')).find(img => {
+              try { return new URL(img.getAttribute('src'), base.href).href === new URL(declaredPhoto, base.href).href; }
+              catch { return false; }
+            }) : null;
+        const headerPhoto = headerImage && (headerImage.closest('figure, picture') || headerImage).cloneNode(true);
+        if (headerImage) headerImage.setAttribute('data-reader-header-photo', '');
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');
         result.innerHTML = parsed?.content || imageFallback;
+        if (headerPhoto && result.textContent.trim()) {
+          const retained = result.querySelector('img[data-reader-header-photo]');
+          if (retained) retained.removeAttribute('data-reader-header-photo');
+          else result.prepend(headerPhoto);
+        }
         if (declaredPhoto && result.textContent.trim() && !result.querySelector('img, picture, video')) {
           let photo;
           try { photo = new URL(declaredPhoto, base.href); } catch {}

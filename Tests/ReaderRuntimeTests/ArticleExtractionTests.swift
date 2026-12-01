@@ -14,6 +14,18 @@ final class ArticleExtractionTests: XCTestCase {
         XCTAssertTrue(result.contains("The survey findings follow."))
     }
 
+    func testHeadlineHeaderPhotoSurvivesAlongsideBodyPhotos() async throws {
+        let page = """
+        <meta property="og:image" content="https://cdn.example/cover.jpg">
+        <article><header><h1>Race report</h1><div><img src="//cdn.example/cover.jpg" alt="Starting grid"></div></header>
+        <div><p>\(prose("Race report text."))</p><img src="/race.jpg"><img src="//cdn.example/cover.jpg"></div></article>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/report")
+        XCTAssertEqual(result.components(separatedBy: "cover.jpg").count - 1, 2)
+        XCTAssertLessThan(try XCTUnwrap(result.range(of: "Starting grid")).lowerBound,
+                          try XCTUnwrap(result.range(of: "race.jpg")).lowerBound)
+    }
+
     func testArticleMetadataIsOnlyUsedForAnImageFreeStory() async throws {
         let page = """
         <head><script type="application/ld+json">
