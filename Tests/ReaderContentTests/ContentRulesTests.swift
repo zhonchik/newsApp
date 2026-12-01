@@ -65,7 +65,7 @@ final class ContentRulesTests: XCTestCase {
     }
 
     func testStandalonePlaceholderBeforeLeadPhoto() throws {
-        for marker in ["<div><span>as</span></div>", "<p><img src='/placeholder' alt='as'></p>"] {
+        for marker in ["<div hidden><span>as</span></div>", "<p hidden><img src='/placeholder' alt='as'></p>"] {
             let body = "<header><p>Author</p></header>" + marker +
                 "<figure><img src='/story.jpg'><figcaption>Photo credit</figcaption></figure><p>Known as a monarch.</p>"
             let result = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.com/story")
@@ -74,6 +74,14 @@ final class ContentRulesTests: XCTestCase {
             for retained in ["Author", "story.jpg", "Photo credit", "Known as a monarch."] {
                 XCTAssertTrue(result.contains(retained))
             }
+        }
+    }
+
+    func testVisibleLeadPhotoWithShortAltSurvivesBesideSecondPhoto() throws {
+        let body = "<p>as</p><figure><img src='/first.jpg' alt='as'></figure><figure><img src='/second.jpg'></figure>"
+        let result = try ReaderContent.html(body: body, feed: "", baseURL: "https://example.com/story")
+        for retained in [">as<", "first.jpg", "second.jpg"] {
+            XCTAssertTrue(result.contains(retained), result)
         }
     }
 

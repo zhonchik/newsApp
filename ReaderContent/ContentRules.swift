@@ -14,36 +14,9 @@ public enum ContentRules {
 
     public static func clean(_ document: Document, hiddenText: String) throws {
         try removeAds(from: document)
-        try removeLeadPhotoPlaceholder(from: document)
+        try document.select("[hidden]").remove()
         for phrase in hiddenText.components(separatedBy: .newlines) where !phrase.trimmingCharacters(in: .whitespaces).isEmpty {
             try removeText(phrase, from: document)
-        }
-    }
-
-    // A standalone placeholder immediately before the lead photo can survive
-    // extraction as either image alt text or an ordinary block of text.
-    private static func removeLeadPhotoPlaceholder(from document: Document) throws {
-        for photo in try document.select("img[src]") {
-            var container: Element? = photo
-            while let element = container {
-                if let previous = try element.previousElementSibling() {
-                    let images = try previous.select("img")
-                    let text = try previous.text()
-                    let marker: Bool
-                    if images.isEmpty {
-                        let hasMedia = try !previous.select("video, iframe, svg, figcaption").isEmpty()
-                        marker = text == "as" && !hasMedia && ["div", "p", "span", "aside"].contains(previous.tagName())
-                    } else {
-                        let alt = try images.first()?.attr("alt")
-                        marker = images.size() == 1 && text.isEmpty && alt == "as"
-                    }
-                    if marker { try previous.remove() }
-                    break
-                }
-                container = element.parent()
-            }
-            // The marker itself may be the first image.
-            if try photo.attr("alt") != "as" { break }
         }
     }
 

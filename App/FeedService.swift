@@ -84,6 +84,7 @@ actor FeedService {
         const base = doc.createElement('base');
         base.href = document.baseURI;
         doc.head.appendChild(base);
+        for (const hidden of doc.querySelectorAll('[hidden]')) hidden.remove();
         for (const ad of doc.querySelectorAll(adSelector)) ad.remove();
         for (const element of doc.querySelectorAll('[aria-label]')) {
           if (adLabels.includes(element.getAttribute('aria-label').trim().toLowerCase())) element.remove();
