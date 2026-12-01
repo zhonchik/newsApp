@@ -218,11 +218,10 @@ actor FeedService {
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');
         result.innerHTML = parsed?.content || imageFallback;
-        if (declaredPhoto && result.textContent.trim() && (storyPhoto || !result.querySelector('img, picture, video'))) {
+        if (declaredPhoto && result.textContent.trim() && !result.querySelector('img, picture, video')) {
           let photo;
           try { photo = new URL(declaredPhoto, base.href); } catch {}
-          if (photo?.protocol === 'https:' && !photo.username && !photo.password &&
-              !Array.from(result.querySelectorAll('img[src]')).some(img => img.src === photo.href)) {
+          if (photo?.protocol === 'https:' && !photo.username && !photo.password) {
             const img = doc.createElement('img');
             img.src = photo.href;
             result.prepend(img);
