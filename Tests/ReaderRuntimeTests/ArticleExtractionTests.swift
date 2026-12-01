@@ -1,7 +1,33 @@
 import XCTest
+import ReaderContent
+import SwiftSoup
 @testable import ReaderRuntime
 
 final class ArticleExtractionTests: XCTestCase {
+    func testReaderPhotoPlacementsAcrossHeaderAndGalleryLayouts() async throws {
+        let url = "https://publisher.example/story"
+        let metadata = "<meta property='og:image' content='/cover.jpg'>"
+        let text = "<p>\(prose("The report describes the fieldwork."))</p>"
+        let masthead = "<header><a href='/'><img src='/logo.svg' alt='as'></a></header>"
+        let gallery = """
+        <section><h1>Fieldwork</h1>\(text)
+        <photo-view data-gallery='{"images":[{"src":"/one.jpg"},{"src":"/two.jpg"},{"src":"/three.jpg"}]}'></photo-view>
+        </section>
+        """
+        let headerPhoto = """
+        <article><header><h1>Fieldwork</h1><div><img src='/cover.jpg'></div></header>
+        <div>\(text)<img src='/two.jpg'><img src='/cover.jpg'></div></article>
+        """
+        for (layout, expected) in [(gallery, ["one.jpg", "two.jpg", "three.jpg"]),
+                                   (headerPhoto, ["cover.jpg", "two.jpg", "cover.jpg"])] {
+            let page = metadata + masthead + layout
+            let body = try await FeedService.extractArticle(page: page, url: url)
+            let html = try ReaderContent.html(body: body, feed: "", baseURL: url)
+            let sources = try SwiftSoup.parseBodyFragment(html).select("img").map { try $0.attr("src") }
+            XCTAssertEqual(sources, expected.map { "https://publisher.example/" + $0 })
+        }
+    }
+
     func testSiteMastheadIsExcludedWhileStoryHeaderPhotoSurvives() async throws {
         let page = """
         <div><header><a href="/"><img src="/brand.svg" alt="Brand"></a></header>
