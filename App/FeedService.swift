@@ -138,6 +138,11 @@ actor FeedService {
           component.replaceWith(definition);
         }
         const heading = headings.length === 1 ? headings[0] : doc.querySelector('h1');
+        // A page masthead can be scored alongside the story in a shared wrapper.
+        for (const header of doc.querySelectorAll('header, [role="banner"]')) {
+          if (heading && !header.contains(heading) &&
+              !header.closest('article, [role="article"], main, [role="main"], section, aside, nav')) header.remove();
+        }
         const deck = heading?.nextElementSibling;
         const summary = doc.querySelector('meta[property="og:description"]')?.content;
         const author = doc.querySelector('meta[name="author"]')?.content?.trim();

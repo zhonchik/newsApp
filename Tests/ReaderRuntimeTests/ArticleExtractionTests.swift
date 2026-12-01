@@ -2,6 +2,18 @@ import XCTest
 @testable import ReaderRuntime
 
 final class ArticleExtractionTests: XCTestCase {
+    func testSiteMastheadIsExcludedWhileStoryHeaderPhotoSurvives() async throws {
+        let page = """
+        <div><header><a href="/"><img src="/brand.svg" alt="Brand"></a></header>
+        <section><header><h1>Survey findings</h1><img src="/survey.jpg" alt="Survey site"></header>
+        <p>\(prose("The survey findings follow."))</p></section></div>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/story")
+        XCTAssertFalse(result.contains("brand.svg"))
+        XCTAssertTrue(result.contains("survey.jpg"))
+        XCTAssertTrue(result.contains("The survey findings follow."))
+    }
+
     func testPublisherLeadImageFillsImageFreeExtraction() async throws {
         let story = "<article><h1>Race report</h1><p>\(prose("Race report text."))</p></article>"
         let metadata = "<meta property='og:image' content='/media/race.jpg'>"
