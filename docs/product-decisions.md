@@ -29,7 +29,8 @@ Evidence: [SubscriptionsView](../App/SubscriptionsView.swift), [ReaderView](../A
 
 ## P4. Preserve the article and its media
 
-- Keep the story's text, meaningful formatting, links, subtitles, bylines, captions, and relevant images. Preserve useful feed text and lead images when extraction is incomplete. Exclude neighboring stories, site controls, semantic footers, and marked promotions while preserving ordinary article text.
+- Keep the story's text, meaningful formatting, links, subtitles, bylines, captions, and relevant images. RSS and Atom discover links. Read article text and images exclusively from the publisher page, including after extraction failures. Exclude neighboring stories, site controls, semantic footers, and marked promotions while preserving ordinary article text.
+- Preserve each publisher image placement in article order, including repeated photos, size variants, and their captions. Preserve repeated image placements in supplemental content as well. Retain the original image within the managed cache budget. Both readers use locally sized display copies for supported still images and can reopen a cached display copy offline even after the original has been evicted.
 - Keep glossary definitions attached to their terms. Preserve intended Telegram repetition while removing duplicate preview containers. Support Telegram photos and public direct video when available.
 - Use inline video controls. Start direct video caching when playback begins. YouTube plays in its official embedded player. Preserve readable content and source links when media is unavailable.
 

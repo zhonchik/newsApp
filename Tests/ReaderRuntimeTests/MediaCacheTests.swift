@@ -1,8 +1,84 @@
 import XCTest
 import CryptoKit
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 @testable import ReaderRuntime
 
 final class MediaCacheTests: XCTestCase {
+    func testWidthSpecificImagesPersistAlongsideTheOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: "https://example.com/image.jpg"))
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 960, height: 480, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let photo = try XCTUnwrap(context.makeImage())
+        let output = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(output, photo, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(output))
+        let original = try Data(contentsOf: file)
+        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: original.count)
+        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
+
+        let cache = MediaCache(directory: root, limitBytes: 1024 * 1024)
+        let prepared = try await cache.preparedDisplayImage(for: url, pixelWidth: 256)
+        XCTAssertEqual(prepared.bitmap?.width, 256)
+        XCTAssertEqual(prepared.entry.file, file)
+        let portrait = try await cache.displayImage(for: url, pixelWidth: 256)
+        let landscape = try await cache.displayImage(for: url, pixelWidth: 640)
+        XCTAssertNotEqual(portrait.file, file)
+        XCTAssertNotEqual(landscape.file, portrait.file)
+        for (entry, width) in [(portrait, 256), (landscape, 640)] {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(entry.file as CFURL, nil))
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, width)
+            XCTAssertEqual(image.height, width / 2)
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let reopened = MediaCache(directory: root, limitBytes: 1024 * 1024, session: session)
+        let reused = try await reopened.displayImage(for: url, pixelWidth: 250)
+        XCTAssertEqual(reused.file, portrait.file)
+        let untouched = try await reopened.entry(for: url)
+        XCTAssertEqual(try Data(contentsOf: untouched.file), original)
+
+        // The cache can evict the original separately from a display copy.
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.removeItem(at: file.appendingPathExtension("json"))
+        let offline = try await reopened.displayImage(for: url, pixelWidth: 640)
+        XCTAssertEqual(offline.file, landscape.file)
+        XCTAssertEqual(offline.mime, "image/jpeg")
+    }
+
+    func testTransparentWebPUsesAPNGDisplayCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: "https://example.org/photo.webp"))
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        // Synthetic 512 × 256 translucent WebP.
+        let bytes = try XCTUnwrap(Data(base64Encoded: "UklGRigAAABXRUJQVlA4TBsAAAAv/8E/EAdQjyrUqH0BAEX6/58i+p/63//+9x8A"))
+        try bytes.write(to: file)
+        let original = MediaCache.Entry(file: file, mime: "image/webp", size: bytes.count)
+        try JSONEncoder().encode(original).write(to: file.appendingPathExtension("json"))
+        let cache = MediaCache(directory: root)
+        let display = try await cache.displayImage(for: url, pixelWidth: 128)
+        XCTAssertEqual(display.mime, "image/png")
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(display.file as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, 128)
+        XCTAssertEqual(image.height, 64)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+    }
+
     func testFailedForcedRefreshKeepsCachedImageAndRepairsSandboxPath() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -49,6 +125,30 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertTrue(rendered.contains("reader-media://cdn.example.com/gallery/2026/photo.jpg"))
         XCTAssertFalse(rendered.contains("comhttps"))
     }
+    func testPrefetchWarmsTheSameOriginalChosenByTheReader() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "https://example.org/full.jpg"
+        let name = SHA256.hash(data: Data(original.utf8)).map { String(format: "%02x", $0) }.joined()
+        let file = root.appendingPathComponent(name)
+        try Data([1, 2, 3]).write(to: file)
+        let metadata = MediaCache.Entry(file: file, mime: "image/jpeg", size: 3)
+        try JSONEncoder().encode(metadata).write(to: file.appendingPathExtension("json"))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let cache = MediaCache(directory: root, session: session)
+
+        try await cache.prefetchImages(
+            "<img src='/preview.jpg' srcset='/preview.jpg 600w, /full.jpg 2400w'>",
+            baseURL: "https://example.org/story"
+        )
+        let cached = try await cache.displayImage(for: XCTUnwrap(URL(string: original)), pixelWidth: 512)
+        XCTAssertEqual(cached.file, file)
+    }
+
     func testPrefetchUsesCachedOriginalForArticleRendition() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -75,6 +75,7 @@ final class LibraryCacheTests: XCTestCase {
             context.insert(feed)
             for index in 0..<4 {
                 let article = Article(item: item("saved-\(index)"), subscription: feed)
+                article.contentRevision = 1
                 article.queuePosition = index + 1
                 article.read = index == 0
                 article.readPosition = index == 0 ? 1 : 0
@@ -108,6 +109,7 @@ final class LibraryCacheTests: XCTestCase {
         let subscription = Subscription(name: "Feed", address: "https://example.com/feed", kind: "rss")
         context.insert(subscription)
         let article = Article(item: item("upgrade"), subscription: subscription)
+        article.contentRevision = 1
         article.html = "<figure><img src='https://example.com/original.jpg'></figure>"
         article.feedHTML = "<video src='https://example.com/clip.mp4'></video>"
         context.insert(article)
@@ -156,7 +158,22 @@ final class LibraryCacheTests: XCTestCase {
         XCTAssertEqual(snapshot.articles.first?.url, "https://example.com/saved")
         XCTAssertEqual(snapshot.articles.first?.read, true)
     }
-    @MainActor func testImportPublishesLinksAndCachesTextBeforeReturning() async throws {
+    func testAtomDiscoveryIgnoresPreviewLinksAndImages() throws {
+        let xml = """
+        <feed><entry>
+          <link rel="alternate" href="https://example.com/story"/>
+          <link rel="enclosure" href="https://example.com/photo"/>
+          <content><div><link href="https://example.com/related"/><img src="photo"/></div></content>
+          <summary><![CDATA[<img src="preview">Preview text]]></summary>
+        </entry></feed>
+        """
+        let entries = try FeedParser.parse(Data(xml.utf8))
+        XCTAssertEqual(entries.map(\.url), ["https://example.com/story"])
+        XCTAssertEqual(entries.first?.html, "")
+        XCTAssertEqual(entries.first?.text, "")
+    }
+
+    @MainActor func testRSSImportPublishesLinksWithoutCachingFeedText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = MediaCache(directory: root, limitBytes: 4096)
@@ -168,7 +185,7 @@ final class LibraryCacheTests: XCTestCase {
         let links = try await worker.importItems([item("new")], subscriptionID: subscription.id, cache: cache)
         let link = try XCTUnwrap(links.first)
         let cached = await cache.article(link.key)
-        XCTAssertEqual(cached?.text, "Article text")
+        XCTAssertNil(cached)
         let snapshot = try await worker.snapshot()
         XCTAssertEqual(snapshot.articles.map(\.key), [link.key])
     }
@@ -188,12 +205,18 @@ final class LibraryCacheTests: XCTestCase {
         let saved = try XCTUnwrap(first.articles.first)
         let enriched = CachedArticle(text: "Offline copy", html: "<p>Full story</p>", feedHTML: items[0].html, revision: 42)
         try await cache.storeArticle(enriched, key: saved.key)
-        _ = try await worker.importItems(items + [item("extra")], subscriptionID: feed.id, cache: cache)
+        let arrivals = try await worker.importItems(items + [item("extra")], subscriptionID: feed.id, cache: cache)
+        XCTAssertEqual(arrivals.count, 1)
+        XCTAssertEqual(arrivals.first?.url, item("extra").url)
         let updated = try await worker.snapshot(previousIndices: first.indexByKey)
         XCTAssertEqual(updated.articles.count, 35)
         XCTAssertEqual(updated.addedCount, 1)
         let cached = await cache.article(saved.key)
         XCTAssertEqual(cached, enriched)
+        var changed = items[0]
+        changed.html += "<img src='/revised.jpg'>"
+        let revisions = try await worker.importItems([changed], subscriptionID: feed.id, cache: cache)
+        XCTAssertTrue(revisions.isEmpty)
     }
 
     @MainActor func testMigrationRetainsOfflineBodyWhenReplacementDoesNotFit() async throws {
@@ -219,8 +242,9 @@ final class LibraryCacheTests: XCTestCase {
         let article = Article(item: item("formatted"), subscription: subscription)
         let link = ArticleLink(article, hiddenText: "")
         let image = "https://example.com/image.jpg"
+        let poster = "https://example.com/poster.jpg"
         let paragraphs = String(repeating: "<p>First <strong>secret</strong> paragraph.</p>", count: 200)
-        let content = CachedArticle(text: "", html: paragraphs + "<img src='\(image)'>", feedHTML: "")
+        let content = CachedArticle(text: "", html: paragraphs + "<img src='\(image)'><video src='https://example.com/movie.mp4' poster='\(poster)'></video>", feedHTML: "")
         let doc = ReaderDocument(link, content: content)
         let writer = MediaCache(directory: root)
         let coldStart = ProcessInfo.processInfo.systemUptime
@@ -241,9 +265,20 @@ final class LibraryCacheTests: XCTestCase {
         try Data([1]).write(to: file)
         try JSONEncoder().encode(MediaCache.Entry(file: file, mime: "image/jpeg", size: 1)).write(to: file.appendingPathExtension("json"))
         let localImage = try await reader.formattedBody(doc, hiddenText: "")
-        XCTAssertFalse(localImage.reused)
-        XCTAssertFalse(localImage.html.contains("data-reader-src"))
-        XCTAssertTrue(localImage.html.contains("src=\"reader-media:"))
+        XCTAssertTrue(localImage.reused)
+        XCTAssertEqual(localImage.html, first.html)
+        XCTAssertTrue(localImage.html.contains("data-reader-src"))
+        XCTAssertFalse(localImage.html.contains(" src=\"reader-media:"))
+
+        let posterName = SHA256.hash(data: Data(poster.utf8)).map { String(format: "%02x", $0) }.joined()
+        let posterFile = root.appendingPathComponent(posterName)
+        try Data([1]).write(to: posterFile)
+        try JSONEncoder().encode(MediaCache.Entry(file: posterFile, mime: "image/jpeg", size: 1))
+            .write(to: posterFile.appendingPathExtension("json"))
+        let localPoster = try await reader.formattedBody(doc, hiddenText: "")
+        XCTAssertFalse(localPoster.reused)
+        XCTAssertTrue(localPoster.html.contains("poster=\"reader-media://example.com/poster.jpg\""))
+
         let filtered = try await reader.formattedBody(doc, hiddenText: "secret")
         XCTAssertFalse(filtered.reused)
         XCTAssertFalse(filtered.html.contains("secret"))

@@ -28,7 +28,9 @@ struct ArticleWebView {
         // The parent CSP blocks scripts; only the allowlisted YouTube frame runs JS.
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .default()
-        config.setURLSchemeHandler(MediaSchemeHandler(), forURLScheme: "reader-media")
+        let mediaHandler = MediaSchemeHandler()
+        config.setURLSchemeHandler(mediaHandler, forURLScheme: "reader-media")
+        config.setURLSchemeHandler(mediaHandler, forURLScheme: "reader-image")
         // Isolated app script: publisher scripts remain blocked by the document CSP.
         coordinator.initialOffset = initialOffset; coordinator.onScroll = onScroll; coordinator.openLink = openLink
         let playbackScript = """

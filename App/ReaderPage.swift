@@ -44,18 +44,24 @@ struct ReaderPage: Sendable {
                   let h = try? image.attr("height"), let height = Double(h),
                   width.isFinite, height.isFinite, width > 0, height > 0,
                   (width / height).isFinite else { continue }
-            ratios[url] = width / height
+            ratios[MediaRequest.remoteURL(url) ?? url] = width / height
         }
         return ratios
     }
 
-    static func prepare(_ input: Input, cache: MediaCache = .shared) async -> ReaderPage {
+    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0) async -> ReaderPage {
         let article = input.article
         func escape(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;")
         }
         let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText)
         if let formatted, let blocks = formatted.nativeBody {
+            // A leading photo can start loading while the paragraphs are prepared.
+            if leadImageWidth > 0, case let .image(url, _, _, _)? = blocks.blocks.first, !Task.isCancelled {
+                Task(priority: .userInitiated) {
+                    _ = try? await cache.preparedDisplayImage(for: url, pixelWidth: leadImageWidth)
+                }
+            }
             // Prepare once away from the main actor, never during SwiftUI updates.
             let display = await Task.detached(priority: .userInitiated) {
                 let title = ReaderHyphenation.text(article.title,
@@ -96,7 +102,7 @@ struct ReaderPage: Sendable {
         let headline = ContentRules.isTelegram(article.url) ? "" : "<h1>\(escape(article.title))</h1>"
         let html = """
         <!doctype html><html lang="\(escape(language))" data-reader-key="\(escape(article.key))"><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media: reader-image:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
         \(ReaderAppearance.stylesheet(input.palette))
         body { margin:0 auto; padding:0 24px 24px; max-width:680px; overflow-wrap:anywhere; }

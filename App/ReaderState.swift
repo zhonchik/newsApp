@@ -54,7 +54,7 @@ import os
     }
     init() {
         if let data = try? Data(contentsOf: Self.historyFile),
-           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root {
+           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root, root.hasArticleBody {
             history = saved; document = saved.current?.document; selection = root.key
         }
     }
@@ -218,8 +218,8 @@ import os
         }
         do {
             let content: CachedArticle
-            if let cached = await MediaCache.shared.article(key) { content = cached }
-            else if let legacy = try await worker.legacyBody(key) { content = legacy }
+            if let cached = await MediaCache.shared.article(key), cached.isReadable(at: link.url) { content = cached }
+            else if let legacy = try await worker.legacyBody(key), legacy.isReadable(at: link.url) { content = legacy }
             else {
                 LaunchMetrics.mark("Selected body missing locally; publisher fetch started")
                 content = try await preparation.prepare(link)
@@ -301,15 +301,17 @@ import os
         updateFailed = outcome.failed; updateMessage = outcome.message
         // Optional media failures do not turn a successful feed update red.
         // Cache work is lower priority and never gates initial article display.
-        cacheWarmup?.cancel()
+        guard !toCache.isEmpty else { return }
+        let previousWarmup = cacheWarmup
         let preparation = preparation
         let linksToCache = toCache
         cacheWarmup = Task.detached(priority: .utility) {
+            await previousWarmup?.value
             for link in linksToCache {
                 guard !Task.isCancelled else { return }
                 do {
                     let content = try await preparation.prepare(link)
-                    try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url)
+                    try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url)
                 } catch { /* Missing media is retried when selected or refreshed. */ }
             }
         }
@@ -334,15 +336,18 @@ import os
         articleError = nil
         do {
             let content = try await preparation.prepare(link, force: true)
-            var imageError: Error?
-            do { try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url, force: true) }
-            catch { imageError = error }
             guard selection == key, !Task.isCancelled else { return }
             document = ReaderDocument(link, content: content)
             history.update(document!); saveHistory()
             renderVersion += 1
             updateFailed = false
-            updateMessage = imageError == nil ? "Article updated" : "Article updated · some images are unavailable"
+            updateMessage = "Article updated"
+            do { try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url) }
+            catch {
+                if selection == key, !Task.isCancelled {
+                    updateMessage = "Article updated · some images are unavailable"
+                }
+            }
         } catch {
             updateFailed = true; updateMessage = error.localizedDescription
             // Keep the cached page usable when a forced reload fails.

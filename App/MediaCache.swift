@@ -3,6 +3,8 @@ import ReaderContent
 #endif
 import Foundation
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import WebKit
 import SwiftSoup
 
@@ -10,6 +12,16 @@ actor MediaCache {
     static let shared = MediaCache()
     struct Entry: Codable, Sendable { let file: URL; let mime: String; let size: Int }
     private var pending: [URL: Task<Entry, Error>] = [:]
+    private struct RenditionKey: Hashable {
+        let file: URL
+        let sourceInode: UInt64
+    }
+    private let renditionEncoder = RenditionEncoder()
+    private struct PendingRendition {
+        let bitmap: Task<CGImage?, Never>
+        let file: Task<Entry, Never>
+    }
+    private var pendingRenditions: [RenditionKey: PendingRendition] = [:]
     private let directory: URL
     private let limitOverride: Int?
     init(directory: URL? = nil, limitBytes: Int? = nil, session: URLSession? = nil) {
@@ -25,43 +37,57 @@ actor MediaCache {
         config.timeoutIntervalForResource = 180
         return URLSession(configuration: config)
     }
-    private struct FormattedBody: Codable {
+    private struct FormattedBody: Codable, Sendable {
         let signature: Data
         let html: String
         let nativeBody: NativeArticleBody?
         let cachedMedia: [String: Bool]
     }
+    private var formattingRequest = UUID()
     private var lastBody: FormattedBody?
     private var bodyNeedsSave = false
-    private var bodyFile: URL { directory.appendingPathComponent("last-formatted-body") }
+    private nonisolated var bodyFile: URL { directory.appendingPathComponent("last-formatted-body") }
 
-    func formattedBody(_ article: ReaderDocument, hiddenText: String) throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
+    func formattedBody(_ article: ReaderDocument, hiddenText: String) async throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
+        let request = UUID()
+        formattingRequest = request
+        let previous = lastBody
+        let result = try await Task.detached(priority: .userInitiated) {
+            try self.format(article, hiddenText: hiddenText, previous: previous)
+        }.value
+        if formattingRequest == request {
+            lastBody = result.body
+            if !result.reused { bodyNeedsSave = true }
+        }
+        return (result.body.html, result.reused, result.body.nativeBody)
+    }
+
+    private nonisolated func format(_ article: ReaderDocument, hiddenText: String, previous: FormattedBody?) throws -> (body: FormattedBody, reused: Bool) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-3", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-14", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
             hash.update(data: bytes)
         }
         let signature = Data(hash.finalize())
-        let saved = lastBody ?? (try? Data(contentsOf: bodyFile)).flatMap { try? JSONDecoder().decode(FormattedBody.self, from: $0) }
+        let saved = previous ?? (try? Data(contentsOf: bodyFile)).flatMap { try? JSONDecoder().decode(FormattedBody.self, from: $0) }
         if let saved, saved.signature == signature, saved.cachedMedia.allSatisfy({ hasCachedMedia($0.key) == $0.value }) {
-            lastBody = saved
-            return (saved.html, true, saved.nativeBody)
+            return (saved, true)
         }
 
         let text = article.text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         let fallback = "<p>" + text.replacingOccurrences(of: "\n", with: "<br>") + "</p>"
-        let source = article.html.isEmpty && article.text.isEmpty ? article.feedHTML : article.html
-        let clean = try ReaderContent.html(body: source.isEmpty ? fallback : source, feed: article.feedHTML, baseURL: article.url, hiddenText: hiddenText)
+        let feed = ContentRules.isTelegram(article.url) ? article.feedHTML : ""
+        let source = article.html.isEmpty ? feed : article.html
+        let clean = try ReaderContent.html(body: source.isEmpty ? fallback : source, feed: feed, baseURL: article.url, hiddenText: hiddenText)
         let doc = try SwiftSoup.parseBodyFragment(clean)
         let nativeBody = try doc.body().flatMap(NativeArticleBody.parse)
         let media = try rewriteMedia(in: doc)
         let html = try doc.body()?.html() ?? clean
-        bodyNeedsSave = true
-        lastBody = FormattedBody(signature: signature, html: html, nativeBody: nativeBody, cachedMedia: media)
-        return (html, false, nativeBody)
+        let result = FormattedBody(signature: signature, html: html, nativeBody: nativeBody, cachedMedia: media)
+        return (result, false)
     }
 
     func saveFormattedBody() throws {
@@ -70,8 +96,8 @@ actor MediaCache {
         let data = try JSONEncoder().encode(body)
         guard data.count <= min(limit / 8, 4 * 1024 * 1024) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try data.write(to: bodyFile, options: .atomic)
-        try trim()
+        try writeManaged(data, to: bodyFile)
+        try trimAfterWrite()
     }
 
     func rewrite(_ html: String) throws -> String {
@@ -79,13 +105,13 @@ actor MediaCache {
         _ = try rewriteMedia(in: doc)
         return try doc.outerHtml()
     }
-    private func rewriteMedia(in doc: Document) throws -> [String: Bool] {
+    private nonisolated func rewriteMedia(in doc: Document) throws -> [String: Bool] {
         var media: [String: Bool] = [:]
         for image in try doc.select("img[src], video[poster]") {
             let attr = image.tagName() == "video" ? "poster" : "src"
             if let raw = MediaURL.resolve(try image.attr(attr)), let source = MediaRequest.cachedURL(raw) {
-                let cached = hasCachedMedia(raw)
-                media[raw] = cached
+                let cached = attr == "poster" && hasCachedMedia(raw)
+                if attr == "poster" { media[raw] = cached }
                 if cached { try image.attr(attr, source) }
                 else {
                     try image.removeAttr(attr)
@@ -111,28 +137,34 @@ actor MediaCache {
         }
         return media
     }
-    private func hasCachedMedia(_ url: String) -> Bool {
+    private nonisolated func mediaFile(_ url: String) -> URL {
         let name = SHA256.hash(data: Data(url.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = directory.appendingPathComponent(name)
+        return directory.appendingPathComponent(name)
+    }
+    private func cachedEntry(_ file: URL) -> Entry? {
+        guard let data = try? Data(contentsOf: file.appendingPathExtension("json")),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data),
+              FileManager.default.fileExists(atPath: file.path) else { return nil }
+        touch(file)
+        return Entry(file: file, mime: entry.mime, size: entry.size)
+    }
+    private func touch(_ file: URL) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+    }
+    private nonisolated func hasCachedMedia(_ url: String) -> Bool {
+        let file = mediaFile(url)
         return FileManager.default.fileExists(atPath: file.path)
             && FileManager.default.fileExists(atPath: file.appendingPathExtension("json").path)
     }
     func cachedFile(for url: URL) -> URL? {
         guard let raw = MediaURL.resolve(url.absoluteString), hasCachedMedia(raw) else { return nil }
-        let name = SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(name)
+        return mediaFile(raw)
     }
     func entry(for requestedURL: URL, force: Bool = false) async throws -> Entry {
         guard let normalized = MediaURL.resolve(requestedURL.absoluteString), let url = URL(string: normalized) else { throw URLError(.badURL) }
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        let file = directory.appendingPathComponent(name)
+        let file = mediaFile(normalized)
         let metadata = file.appendingPathExtension("json")
-        if !force, let data = try? Data(contentsOf: metadata), let entry = try? JSONDecoder().decode(Entry.self, from: data),
-           FileManager.default.fileExists(atPath: file.path) {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-            // App updates can move the sandbox; never reuse an old absolute path.
-            return Entry(file: file, mime: entry.mime, size: entry.size)
-        }
+        if !force, let entry = cachedEntry(file) { return entry }
         if let task = pending[url] { return try await task.value }
         // A forced refresh keeps the previous offline copy until replacement succeeds.
         if !force {
@@ -144,6 +176,129 @@ actor MediaCache {
         defer { pending[url] = nil }
         return try await task.value
     }
+    static func imageWidth(_ pixels: Double) -> Int {
+        guard pixels.isFinite, pixels > 0 else { return 0 }
+        // Share renditions across nearby window sizes and bound the number of variants.
+        return Int((min(pixels, 4096) / 128).rounded(.up)) * 128
+    }
+
+    func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
+        try await preparedDisplayImage(for: url, pixelWidth: pixelWidth, needsFile: true).entry
+    }
+
+    func preparedDisplayImage(for url: URL, pixelWidth: Int, needsFile: Bool = false) async throws -> (entry: Entry, bitmap: CGImage?) {
+        let width = Self.imageWidth(Double(pixelWidth))
+        guard width > 0, let normalized = MediaURL.resolve(url.absoluteString) else { return (try await entry(for: url), nil) }
+        let source = mediaFile(normalized)
+        let file = directory.appendingPathComponent(source.lastPathComponent + "-w" + String(width))
+        if let rendition = cachedEntry(file) {
+            touch(source)
+            return (rendition, nil)
+        }
+
+        let original = try await entry(for: url)
+        let renditionMime: String
+        switch original.mime {
+        case "image/jpeg": renditionMime = "image/jpeg"
+        case "image/png", "image/webp", "image/heic", "image/heif", "image/avif", "image/tiff":
+            renditionMime = "image/png"
+        default: return (original, nil)
+        }
+        if let size = cachedRenditionSize(file) {
+            let rendition = Entry(file: file, mime: renditionMime, size: size)
+            try? writeManaged(JSONEncoder().encode(rendition), to: file.appendingPathExtension("json"))
+            return (rendition, nil)
+        }
+        guard let inode = sourceInode(original.file) else { return (original, nil) }
+        let key = RenditionKey(file: file, sourceInode: inode)
+        let pending: PendingRendition
+        if let existing = pendingRenditions[key] {
+            pending = existing
+        } else {
+            let encoder = renditionEncoder
+            let bitmap = Task.detached(priority: .userInitiated) {
+                await encoder.downsample(original, width: width)
+            }
+            let write = Task(priority: .utility) {
+                defer { pendingRenditions[key] = nil }
+                guard let image = await bitmap.value, sourceInode(original.file) == inode,
+                      let data = await encoder.encode(image, mime: renditionMime),
+                      sourceInode(original.file) == inode else { return original }
+                return persist(data, mime: renditionMime, original: original, file: file)
+            }
+            pending = PendingRendition(bitmap: bitmap, file: write)
+            pendingRenditions[key] = pending
+        }
+        if needsFile {
+            let entry = await pending.file.value
+            if entry.file != original.file { return (entry, nil) }
+        } else {
+            let image = await pending.bitmap.value
+            if sourceInode(original.file) == inode { return (original, image) }
+        }
+        return (try await entry(for: url), nil)
+    }
+
+    private func persist(_ data: Data, mime: String, original: Entry, file: URL) -> Entry {
+        guard data.count <= 80 * 1024 * 1024, data.count + original.size + 4096 <= limit else { return original }
+        do {
+            let rendition = Entry(file: file, mime: mime, size: data.count)
+            try writeManaged(data, to: file)
+            try writeManaged(JSONEncoder().encode(rendition), to: file.appendingPathExtension("json"))
+            touch(original.file)
+            try trimAfterWrite()
+            return FileManager.default.fileExists(atPath: file.path) ? rendition : original
+        } catch {
+            return original
+        }
+    }
+
+    private func cachedRenditionSize(_ file: URL) -> Int? {
+        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return size
+    }
+
+    private func sourceInode(_ file: URL) -> UInt64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
+    // Keep encoding off the cache actor and limit peak image memory.
+    private actor RenditionEncoder {
+        func downsample(_ original: Entry, width: Int) -> CGImage? {
+            guard let source = CGImageSourceCreateWithURL(original.file as CFURL, nil),
+                  CGImageSourceGetCount(source) == 1,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+                  pixelWidth > 0, pixelHeight > 0 else { return nil }
+            let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+            let displayedWidth = (5...8).contains(orientation) ? pixelHeight : pixelWidth
+            guard displayedWidth > width else { return nil }
+            let longestSide = min(8192, (Double(max(pixelWidth, pixelHeight)) * Double(width) / Double(displayedWidth)).rounded(.up))
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(longestSide),
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+
+        func encode(_ image: CGImage, mime: String) -> Data? {
+            let data = NSMutableData()
+            let jpeg = mime == "image/jpeg"
+            let type = jpeg ? UTType.jpeg : UTType.png
+            guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, type.identifier as CFString, 1, nil)
+            else { return nil }
+            let encoding: [CFString: Any] = jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.85] : [:]
+            CGImageDestinationAddImage(destination, image, encoding as CFDictionary)
+            guard CGImageDestinationFinalize(destination), data.length > 0 else { return nil }
+            return data as Data
+        }
+    }
+
     private func download(_ url: URL, file: URL, metadata: URL) async throws -> Entry {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var request = URLRequest(url: url)
@@ -154,14 +309,27 @@ actor MediaCache {
               let mime = response.mimeType, mime.hasPrefix("image/") || mime.hasPrefix("video/") else { throw URLError(.badServerResponse) }
         let count = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
         guard count > 0, count <= min(80 * 1024 * 1024, limit - 4096) else { throw URLError(.dataLengthExceedsMaximum) }
+        if mime.hasPrefix("image/"), let existing = cachedEntry(file),
+           existing.mime == mime, existing.size == count,
+           FileManager.default.contentsEqual(atPath: file.path, andPath: temporary.path) {
+            return existing
+        }
+        usageUpperBound = usageUpperBound.map { $0 + count }
         if FileManager.default.fileExists(atPath: file.path) {
             _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
         } else { try FileManager.default.moveItem(at: temporary, to: file) }
         try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         let entry = Entry(file: file, mime: mime, size: count)
-        do { try JSONEncoder().encode(entry).write(to: metadata, options: .atomic) }
+        do { try writeManaged(JSONEncoder().encode(entry), to: metadata) }
         catch { try? FileManager.default.removeItem(at: file); throw error }
-        try trim()
+        if mime.hasPrefix("image/") {
+            let prefix = file.lastPathComponent + "-w"
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            for name in names where name.hasPrefix(prefix) {
+                try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
+        }
+        try trimAfterWrite()
         return entry
     }
     static let limitKey = "readerCacheLimitMB"
@@ -182,7 +350,7 @@ actor MediaCache {
     func launchDocument() -> ReaderDocument? {
         guard let data = UserDefaults.standard.data(forKey: Self.lastArticleKey),
               let link = try? JSONDecoder().decode(ArticleLink.self, from: data),
-              let content = article(link.key) else { return nil }
+              let content = article(link.key), content.isReadable(at: link.url) else { return nil }
         return ReaderDocument(link, content: content)
     }
     func article(_ key: String) -> CachedArticle? {
@@ -193,29 +361,36 @@ actor MediaCache {
     }
     func storeArticle(_ article: CachedArticle, key: String) throws {
         try writeArticle(article, key: key)
-        try trim()
+        try trimAfterWrite()
     }
     private func writeArticle(_ article: CachedArticle, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(article).write(to: articleFile(key), options: .atomic)
+        try writeManaged(JSONEncoder().encode(article), to: articleFile(key))
     }
 
     /// Feed imports yield between batches so reader media requests can run.
-    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) throws {
+    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) throws -> Set<String> {
         var changed = false
+        var revised = Set<String>()
         do {
             for (link, item) in batch {
                 try Task.checkCancellation()
-                if article(link.key)?.feedHTML == item.html { continue }
+                // Background comparisons must not count as reading the article for LRU eviction.
+                if let data = try? Data(contentsOf: articleFile(link.key)),
+                   let saved = try? JSONDecoder().decode(CachedArticle.self, from: data) {
+                    if saved.feedHTML == item.html { continue }
+                    revised.insert(link.key)
+                }
                 let body = CachedArticle(text: item.text, html: item.html, feedHTML: item.html, revision: revision)
                 try writeArticle(body, key: link.key)
                 changed = true
             }
         } catch {
-            if changed { try? trim() }
+            if changed { try? trimAfterWrite() }
             throw error
         }
-        if changed { try trim() }
+        if changed { try trimAfterWrite() }
+        return revised
     }
 
     func migrateBatch(_ bodies: [(String, CachedArticle)]) throws -> Set<String> {
@@ -223,39 +398,50 @@ actor MediaCache {
             try Task.checkCancellation()
             if article(key) == nil { try writeArticle(body, key: key) }
         }
-        try trim()
+        try trimAfterWrite()
         return Set(bodies.compactMap { key, _ in
             FileManager.default.fileExists(atPath: articleFile(key).path) ? key : nil
         })
     }
     /// Subscription refresh warms images/posters, never video data.
     func prefetchImages(_ html: String, feed: String = "", baseURL: String, force: Bool = false) async throws {
-        let fallback = try SwiftSoup.parse(feed, baseURL)
-        try ContentRules.removeAds(from: fallback)
-        let feedSources = try fallback.select("img[src]").compactMap { image in
-            MediaURL.resolve(try image.attr("src"), baseURL: baseURL)
-        }
-        let doc = try SwiftSoup.parse(html, baseURL)
-        try ContentRules.removeAds(from: doc)
-        var urls = Set<URL>()
-        for image in try doc.select("img[src], video[poster]").array() + fallback.select("img[src], video[poster]").array() {
-            let isImage = image.tagName() == "img"
-            guard let source = MediaURL.resolve(try image.attr(isImage ? "src" : "poster"), baseURL: baseURL) else { continue }
-            let original = isImage ? MediaURL.originalImage(for: source, in: feedSources) : nil
-            if let url = URL(string: original ?? source) { urls.insert(url) }
-        }
-        // Bound concurrency and memory; URLSession downloads to temporary files.
+        let urls = try await Task.detached(priority: .utility) {
+            try Self.imageURLs(html: html, feed: feed, baseURL: baseURL)
+        }.value
         var failure: Error?
-        for url in urls.sorted(by: { $0.absoluteString < $1.absoluteString }) {
+        for original in urls {
             try Task.checkCancellation()
-            do { _ = try await entry(for: url, force: force) }
+            do { _ = try await entry(for: original, force: force) }
             catch { failure = error }
         }
         if let failure { throw failure }
     }
+    private static func imageURLs(html: String, feed: String, baseURL: String) throws -> [URL] {
+        let rendered = try ReaderContent.html(body: html, feed: feed, baseURL: baseURL)
+        let doc = try SwiftSoup.parseBodyFragment(rendered)
+        var seen = Set<URL>()
+        var urls: [URL] = []
+        for image in try doc.select("img[src], video[poster]") {
+            let attr = image.tagName() == "img" ? "src" : "poster"
+            guard let original = MediaURL.resolve(try image.attr(attr), baseURL: baseURL).flatMap(URL.init(string:)),
+                  seen.insert(original).inserted else { continue }
+            urls.append(original)
+        }
+        return urls
+    }
+    // Replacements and failed writes can overestimate usage. A scan resets the bound.
+    private var usageUpperBound: Int?
+    private func writeManaged(_ data: Data, to file: URL) throws {
+        usageUpperBound = usageUpperBound.map { $0 + data.count }
+        try data.write(to: file, options: .atomic)
+    }
+    private func trimAfterWrite() throws {
+        if let usageUpperBound, usageUpperBound <= limit { return }
+        try trim()
+    }
     func usage() throws -> Int {
         try trim()
-        return try files().reduce(0) { $0 + $1.bytes }
+        return usageUpperBound ?? 0
     }
     private func files() throws -> [CachePolicy.Item] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
@@ -268,12 +454,16 @@ actor MediaCache {
         }
     }
     func trim() throws {
-        for name in CachePolicy.evictions(try files(), limit: limit) {
+        let items = try files()
+        let evicted = Set(CachePolicy.evictions(items, limit: limit))
+        usageUpperBound = nil
+        for name in evicted {
             let file = directory.appendingPathComponent(name)
             try FileManager.default.removeItem(at: file)
             let metadata = file.appendingPathExtension("json")
             if FileManager.default.fileExists(atPath: metadata.path) { try FileManager.default.removeItem(at: metadata) }
         }
+        usageUpperBound = items.reduce(0) { $0 + (evicted.contains($1.key) ? 0 : $1.bytes) }
     }
 
 }
@@ -303,8 +493,13 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
         Task.detached(priority: .utility) { [self] in
             defer { Task { @MainActor in self.remove(id) } }
             do {
-                guard let url = load.request.url, let remote = MediaRequest.remoteURL(url) else { throw URLError(.badURL) }
-                let entry = try await MediaCache.shared.entry(for: remote)
+                guard let url = load.request.url else { throw URLError(.badURL) }
+                let entry: MediaCache.Entry
+                if let image = MediaRequest.displayImageRequest(url) {
+                    entry = try await MediaCache.shared.displayImage(for: image.url, pixelWidth: image.width)
+                } else if let remote = MediaRequest.remoteURL(url) {
+                    entry = try await MediaCache.shared.entry(for: remote)
+                } else { throw URLError(.badURL) }
                 let requested = load.request.value(forHTTPHeaderField: "Range")
                 guard let range = MediaRequest.range(requested, size: entry.size) else {
                     let response = HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes */\(entry.size)"])!

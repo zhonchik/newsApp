@@ -21,6 +21,8 @@ struct NativeArticleView: View {
     var openLink: (URL) -> Void = { _ in }
     var cache = MediaCache.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var displayScale
+    @State private var imageWidth = 0
 
     @Environment(\.colorSchemeContrast) private var contrast
     #if os(iOS)
@@ -77,6 +79,9 @@ struct NativeArticleView: View {
             .background(ReaderScrollView(initialOffset: initialOffset, onScroll: onScroll))
             .background { GeometryReader { _ in Color.clear.onAppear { onDisplay() } } }
         }
+        .onGeometryChange(for: Int.self) { geometry in
+            MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * displayScale))
+        } action: { imageWidth = $0 }
         .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
         .foregroundStyle(ink)
         .tint(ink)
@@ -114,10 +119,10 @@ struct NativeArticleView: View {
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])
         case .image(let url, let alt, let link, let original):
             if let link {
-                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, cache: cache) }
-            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, cache: cache) }
+                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
+            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
         case .video(let url, let poster):
-            ArticleVideo(url: url, poster: poster, cache: cache).id(url)
+            ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
             YouTubeBlock(id: id).id(id)
         }
@@ -131,9 +136,17 @@ private struct ArticlePhoto: View {
     let alt: String
     var originalSize = false
     var aspectRatio: Double = 16 / 9
+    let pixelWidth: Int
     var cache = MediaCache.shared
     @State private var bitmap: CGImage?
+    @State private var nearViewport = false
+    @State private var loadedRequest: Request?
     @State private var failed = false
+    private struct Request: Equatable {
+        let url: URL
+        let width: Int
+    }
+
     var body: some View {
         Color.clear
             .aspectRatio(bitmap.map { Double($0.width) / Double($0.height) } ?? aspectRatio, contentMode: .fit)
@@ -147,14 +160,28 @@ private struct ArticlePhoto: View {
                 } else { ProgressView() }
             }
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
-        .task(id: url) {
-            bitmap = nil; failed = false
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+            // Start slightly before the photo scrolls into view.
+            let nearby = viewport.insetBy(dx: 0, dy: -128)
+            return nearby.intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { nearViewport = $0 }
+        .task(id: nearViewport ? Request(url: url, width: pixelWidth) : nil) {
+            let request = Request(url: url, width: pixelWidth)
+            guard nearViewport, pixelWidth > 0, loadedRequest != request else { return }
+            failed = false
             do {
-                let entry = try await cache.entry(for: url)
+                let prepared = try await cache.preparedDisplayImage(for: url, pixelWidth: pixelWidth)
+                guard !Task.isCancelled else { return }
+                if let image = prepared.bitmap {
+                    bitmap = image
+                    loadedRequest = request
+                    return
+                }
+                let entry = prepared.entry
                 let image = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
-                    // Decode at original pixel dimensions while applying EXIF orientation.
-                    // ImageIO's thumbnail API supplies the transform, not a preview-size cap.
+                    // Decode the selected cached file at its stored dimensions and apply EXIF orientation.
                     let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
                     let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
                     let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
@@ -166,14 +193,17 @@ private struct ArticlePhoto: View {
                 }.value
                 guard !Task.isCancelled else { return }
                 bitmap = image; failed = image == nil
+                if image != nil { loadedRequest = request }
             } catch { if !Task.isCancelled { failed = true } }
         }
+        .onChange(of: url) { bitmap = nil; loadedRequest = nil }
     }
 }
 
 private struct ArticleVideo: View {
     let url: URL
     let poster: URL?
+    let pixelWidth: Int
     var cache = MediaCache.shared
     @State private var player: AVPlayer?
     @State private var playing = false
@@ -184,7 +214,7 @@ private struct ArticleVideo: View {
                 Button { playing = true } label: {
                     ZStack {
                         Color.black
-                        if let poster { ArticlePhoto(url: poster, alt: "Video poster", cache: cache) }
+                        if let poster { ArticlePhoto(url: poster, alt: "Video poster", pixelWidth: pixelWidth, cache: cache) }
                         Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
                     }
                 }.buttonStyle(.plain).accessibilityLabel("Play video")

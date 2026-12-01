@@ -51,12 +51,13 @@ import SwiftData
         let subscriptionID = article.subscriptionID
         let subscription = try context.fetch(FetchDescriptor<Subscription>(predicate: #Predicate { $0.id == subscriptionID })).first
         let link = ArticleLink(article, hiddenText: subscription?.hiddenText ?? "")
-        if let restored, restored.key == key {
-            let body = CachedArticle(text: restored.text, html: restored.html, feedHTML: restored.feedHTML)
+        if let restored, restored.key == key, restored.hasArticleBody {
+            let body = CachedArticle(text: restored.text, html: restored.html, feedHTML: restored.feedHTML, revision: restored.contentRevision, publisherTitle: restored.title)
             return ReaderDocument(link, content: body)
         }
-        if let cached = await cache.article(link.key) { return ReaderDocument(link, content: cached) }
-        if !article.text.isEmpty || !article.html.isEmpty || !article.feedHTML.isEmpty {
+        if let cached = await cache.article(link.key), cached.isReadable(at: link.url) { return ReaderDocument(link, content: cached) }
+        if article.contentRevision > 0 || ContentRules.isTelegram(link.url),
+           !article.text.isEmpty || !article.html.isEmpty || !article.feedHTML.isEmpty {
             return ReaderDocument(link, content: CachedArticle(text: article.text, html: article.html, feedHTML: article.feedHTML, revision: article.contentRevision))
         }
         return nil
@@ -154,13 +155,14 @@ import SwiftData
         var known = Dictionary(all.map { (ArticleIdentity.key(url: $0.url, fallback: $0.key), $0) }, uniquingKeysWith: { first, _ in first })
         var position = all.map(\.queuePosition).max() ?? 0
         var result: [(ArticleLink, RemoteArticle)] = []
+        var needsPrefetch = Set<String>()
         for item in items.sorted(by: { ($0.published, $0.id) < ($1.published, $1.id) }) {
             let key = ArticleIdentity.key(url: item.url, fallback: subscription.address + ":" + item.id)
             let article: Article
             if let existing = known[key] {
                 article = existing
                 if !active.contains(where: { $0.id == article.subscriptionID }) { article.subscriptionID = subscription.id }
-                if article.title != item.title { article.title = item.title }
+                if subscription.kind == "telegram", article.title != item.title { article.title = item.title }
                 if article.source != subscription.name { article.source = subscription.name }
             } else {
                 article = Article(item: item, subscription: subscription)
@@ -168,6 +170,7 @@ import SwiftData
                 article.text = ""; article.html = ""; article.feedHTML = ""
                 position += 1; article.queuePosition = position
                 context.insert(article); known[key] = article
+                needsPrefetch.insert(key)
             }
             result.append((ArticleLink(article, hiddenText: subscription.hiddenText), item))
         }
@@ -177,12 +180,16 @@ import SwiftData
             }
         }
         try context.save()
-        let revision = subscription.kind == "telegram" ? ContentRules.revision : 0
+        guard subscription.kind == "telegram" else {
+            return result.compactMap { link, _ in needsPrefetch.remove(link.key) == nil ? nil : link }
+        }
+        let revision = ContentRules.revision
         let batchSize = 16
         for start in stride(from: 0, to: result.count, by: batchSize) {
             let end = min(start + batchSize, result.count)
-            try await cache.storeFeedBodies(result[start..<end], revision: revision)
+            let revised = try await cache.storeFeedBodies(result[start..<end], revision: revision)
+            needsPrefetch.formUnion(revised)
         }
-        return result.map { $0.0 }
+        return result.compactMap { link, _ in needsPrefetch.remove(link.key) == nil ? nil : link }
     }
 }

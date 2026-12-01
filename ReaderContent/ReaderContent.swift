@@ -5,9 +5,13 @@ public enum ReaderContent {
     /// Preserve publisher feed photos when full-text extraction omits them.
     /// Resolve relative URLs before sanitizing so WebKit and the cleaner agree.
     public static func html(body: String, feed: String, baseURL: String, hiddenText: String = "") throws -> String {
-        let document = try SwiftSoup.parse(body, baseURL)
+        // The channel preview and embed are complete versions of one Telegram post.
+        // Their signed photo URLs and surrounding markup may differ after a reload.
+        let telegram = ContentRules.isTelegram(baseURL)
+        let primary = telegram && body.isEmpty ? feed : body
+        let document = try SwiftSoup.parse(primary, baseURL)
         try ContentRules.clean(document, hiddenText: hiddenText)
-        let fallback = try SwiftSoup.parse(feed, baseURL)
+        let fallback = try SwiftSoup.parse(telegram || feed == body ? "" : feed, baseURL)
         try ContentRules.clean(fallback, hiddenText: hiddenText)
         // Resolve publisher-provided alternatives before sanitization drops srcset.
         try preferOriginalImages(in: document, baseURL: baseURL)
@@ -18,7 +22,6 @@ public enum ReaderContent {
             return (image, source)
         }
         let feedSources = feedImages.map { $0.1 }
-        var seen = Set<String>()
         for image in try document.select("img[src]") {
             guard let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL) else {
                 try image.remove()
@@ -26,15 +29,11 @@ public enum ReaderContent {
             }
             let original = MediaURL.originalImage(for: source, in: feedSources)
             let displaySource = original ?? source
-            guard seen.insert(ArticleIdentity.imageKey(displaySource)).inserted else {
-                try image.remove()
-                continue
-            }
             try image.attr("src", displaySource)
             if original != nil { try image.attr("data-reader-original", "") }
         }
         var photos = ""
-        for (image, source) in feedImages where seen.insert(ArticleIdentity.imageKey(source)).inserted {
+        for (image, source) in feedImages {
             try image.attr("src", source)
             photos += try image.outerHtml()
         }

@@ -77,6 +77,13 @@ final class NativeLayoutTests: XCTestCase {
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         try data.write(to: file)
         try JSONEncoder().encode(MediaCache.Entry(file: file, mime: "image/png", size: data.count)).write(to: file.appendingPathExtension("json"))
+        let distantURL = "https://example.org/distant.png"
+        let distant = root.appendingPathComponent(SHA256.hash(data: Data(distantURL.utf8)).map { String(format: "%02x", $0) }.joined())
+        try data.write(to: distant)
+        try JSONEncoder().encode(MediaCache.Entry(file: distant, mime: "image/png", size: data.count))
+            .write(to: distant.appendingPathExtension("json"))
+        let untouched = Date(timeIntervalSince1970: 1000)
+        try FileManager.default.setAttributes([.modificationDate: untouched], ofItemAtPath: distant.path)
         let cache = MediaCache(directory: root)
 
         for url in ["https://t.me/example/42", "https://example.org/rss/story"] {
@@ -84,7 +91,9 @@ final class NativeLayoutTests: XCTestCase {
             let item = RemoteArticle(id: "story", title: "A saved story", url: url, text: "", published: Date())
             let link = ArticleLink(Article(item: item, subscription: subscription), hiddenText: "")
             let html = "<p>Read the <a href='https://example.org/source'>original report</a>.</p><figure><img src='\(imageURL)' alt='Test photo'><figcaption>Photo caption</figcaption></figure>"
-            let doc = ReaderDocument(link, content: CachedArticle(text: "", html: html, feedHTML: html))
+            let longArticle = html + String(repeating: "<p>More article text.</p>", count: 100)
+                + "<img src='\(distantURL)' alt='Distant photo'>"
+            let doc = ReaderDocument(link, content: CachedArticle(text: "", html: longArticle, feedHTML: longArticle))
             let input = ReaderPage.Input(article: doc, hiddenText: "", palette: .saved(), version: 0)
             let page = await ReaderPage.prepare(input, cache: cache)
             let laidOut = expectation(description: "Native article laid out")
@@ -112,6 +121,8 @@ final class NativeLayoutTests: XCTestCase {
                 if foundPhoto { break }
             }
             XCTAssertTrue(foundPhoto, "Cached photo must be visible in the article")
+            let attributes = try FileManager.default.attributesOfItem(atPath: distant.path)
+            XCTAssertEqual(attributes[.modificationDate] as? Date, untouched, "Distant photo must not be loaded at article open")
             func containsWebView(_ v: NSView) -> Bool { v is WKWebView || v.subviews.contains(where: containsWebView) }
             XCTAssertFalse(containsWebView(host))
         }

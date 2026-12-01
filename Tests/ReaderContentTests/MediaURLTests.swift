@@ -2,6 +2,15 @@ import XCTest
 @testable import ReaderContent
 
 final class MediaURLTests: XCTestCase {
+    func testDisplayImageRequestPreservesOriginalQuery() throws {
+        let resized = try XCTUnwrap(URL(string: "reader-image://cdn.example.com/photo.jpg?768&auth=a%2Fb&width=123"))
+        let request = try XCTUnwrap(MediaRequest.displayImageRequest(resized))
+        XCTAssertEqual(request.width, 768)
+        XCTAssertEqual(request.url.absoluteString, "https://cdn.example.com/photo.jpg?auth=a%2Fb&width=123")
+        let invalid = try XCTUnwrap(URL(string: "reader-image://cdn.example.com/photo.jpg?9000"))
+        XCTAssertNil(MediaRequest.displayImageRequest(invalid))
+    }
+
     private let path = "/gallery/2026/photo.jpg"
     private var correct: String { "https://cdn.example.com" + path }
     private var malformed: String { "https://cdn.example.com" + correct }
@@ -10,11 +19,11 @@ final class MediaURLTests: XCTestCase {
         XCTAssertEqual(MediaURL.resolve(correct), correct)
         XCTAssertEqual(MediaURL.resolve("  " + malformed + "\n"), correct)
     }
-    func testCachedHTMLAndFeedFallbackAreRepairedAndDeduplicated() throws {
+    func testCachedHTMLAndFeedFallbackKeepBothRepairedPlacements() throws {
         let html = try ReaderContent.html(body: "<p>Story</p><img src='\(malformed)'>", feed: "<img src='\(correct)'>", baseURL: "https://publisher.example/news/story")
         XCTAssertTrue(html.contains(correct))
         XCTAssertFalse(html.contains("comhttps"))
-        XCTAssertEqual(html.components(separatedBy: "<img").count - 1, 1)
+        XCTAssertEqual(html.components(separatedBy: "<img").count - 1, 2)
         let fallback = try ReaderContent.html(body: "<p>Story</p>", feed: "<img src='\(malformed)'>", baseURL: "https://publisher.example/news/story")
         XCTAssertTrue(fallback.contains(correct))
         XCTAssertFalse(fallback.contains("comhttps"))

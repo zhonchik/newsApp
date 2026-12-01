@@ -21,13 +21,13 @@ actor ArticlePreparation {
     private func fetch(_ link: ArticleLink, force: Bool) async throws -> CachedArticle {
         let cached = await MediaCache.shared.article(link.key)
         do {
-            let html = try await service.articleText(url: link.url)
+            let (title, html) = try await service.articleContent(url: link.url)
             guard !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw URLError(.cannotParseResponse) }
-            let content = CachedArticle(text: try SwiftSoup.parse(html).text(), html: html, feedHTML: cached?.feedHTML ?? "", revision: ContentRules.revision)
+            let content = CachedArticle(text: try SwiftSoup.parse(html).text(), html: html, feedHTML: ContentRules.isTelegram(link.url) ? cached?.feedHTML ?? "" : "", revision: ContentRules.revision, publisherTitle: ContentRules.isTelegram(link.url) ? nil : title)
             try await MediaCache.shared.storeArticle(content, key: link.key)
             return content
         } catch {
-            if !force, let cached { return cached }
+            if !force, let cached, cached.isReadable(at: link.url) { return cached }
             throw error
         }
     }

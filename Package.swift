@@ -13,6 +13,6 @@ let package = Package(
                 sources: ["FeedService.swift", "NativeArticleView.swift", "NativeArticleBody.swift", "ReaderPage.swift", "ReaderAppearance.swift", "ReaderPresentation.swift", "ReaderHistory.swift", "ReaderScrollView.swift", "Models.swift", "LibraryWorker.swift", "MediaCache.swift"],
                 resources: [.copy("Resources/Readability.js")]),
         .testTarget(name: "ReaderContentTests", dependencies: ["ReaderContent"]),
-        .testTarget(name: "ReaderRuntimeTests", dependencies: ["ReaderRuntime", "ReaderContent"])
+        .testTarget(name: "ReaderRuntimeTests", dependencies: ["ReaderRuntime", "ReaderContent", "SwiftSoup"])
     ]
 )

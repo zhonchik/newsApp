@@ -1,7 +1,85 @@
 import XCTest
+import ReaderContent
+import SwiftSoup
 @testable import ReaderRuntime
 
 final class ArticleExtractionTests: XCTestCase {
+    func testReaderPhotoPlacementsAcrossHeaderAndGalleryLayouts() async throws {
+        let url = "https://publisher.example/story"
+        let metadata = "<meta property='og:image' content='/cover.jpg'>"
+        let text = "<p>\(prose("The report describes the fieldwork."))</p>"
+        let masthead = "<header><a href='/'><img src='/logo.svg' alt='as'></a></header>"
+        let gallery = """
+        <section><h1>Fieldwork</h1>\(text)
+        <photo-view data-gallery='{"images":[{"src":"/one.jpg"},{"src":"/two.jpg"},{"src":"/three.jpg"}]}'></photo-view>
+        </section>
+        """
+        let headerPhoto = """
+        <article><header><h1>Fieldwork</h1><div><img src='/cover.jpg'></div></header>
+        <div>\(text)<img src='/two.jpg'><img src='/cover.jpg'></div></article>
+        """
+        for (layout, expected) in [(gallery, ["one.jpg", "two.jpg", "three.jpg"]),
+                                   (headerPhoto, ["cover.jpg", "two.jpg", "cover.jpg"])] {
+            let page = metadata + masthead + layout
+            let body = try await FeedService.extractArticle(page: page, url: url)
+            let html = try ReaderContent.html(body: body, feed: "", baseURL: url)
+            let sources = try SwiftSoup.parseBodyFragment(html).select("img").map { try $0.attr("src") }
+            XCTAssertEqual(sources, expected.map { "https://publisher.example/" + $0 })
+        }
+    }
+
+    func testSiteMastheadIsExcludedWhileStoryHeaderPhotoSurvives() async throws {
+        let page = """
+        <div><header><a href="/"><img src="/brand.svg" alt="Brand"></a></header>
+        <section><header><h1>Survey findings</h1><img src="/survey.jpg" alt="Survey site"></header>
+        <p>\(prose("The survey findings follow."))</p></section></div>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/story")
+        XCTAssertFalse(result.contains("brand.svg"))
+        XCTAssertTrue(result.contains("survey.jpg"))
+        XCTAssertTrue(result.contains("The survey findings follow."))
+    }
+
+    func testHeadlineHeaderPhotoSurvivesAlongsideBodyPhotos() async throws {
+        let page = """
+        <meta property="og:image" content="https://cdn.example/cover.jpg">
+        <article><header><h1>Race report</h1><div><img src="//cdn.example/cover.jpg" alt="Starting grid"></div></header>
+        <div><p>\(prose("Race report text."))</p><img src="/race.jpg"><img src="//cdn.example/cover.jpg"></div></article>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/report")
+        XCTAssertEqual(result.components(separatedBy: "cover.jpg").count - 1, 2)
+        XCTAssertLessThan(try XCTUnwrap(result.range(of: "Starting grid")).lowerBound,
+                          try XCTUnwrap(result.range(of: "race.jpg")).lowerBound)
+    }
+
+    func testArticleMetadataIsOnlyUsedForAnImageFreeStory() async throws {
+        let page = """
+        <head><script type="application/ld+json">
+        {"@type":"NewsArticle","headline":"Field report","image":{"url":"/cover.jpg"}}
+        </script></head><article><h1>Field report</h1><p>\(prose("Findings from the survey."))</p>
+        <figure><img src="/survey.jpg"><figcaption>Survey site</figcaption></figure></article>
+        """
+        let result = try await FeedService.extractArticle(page: page, url: "https://publisher.example/story")
+        XCTAssertFalse(result.contains("cover.jpg"))
+        XCTAssertTrue(result.contains("survey.jpg"))
+        XCTAssertTrue(result.contains("Survey site"))
+        let textOnly = page.replacingOccurrences(of: "<img src=\"/survey.jpg\">", with: "")
+        let fallback = try await FeedService.extractArticle(page: textOnly, url: "https://publisher.example/story")
+        XCTAssertTrue(fallback.contains("cover.jpg"))
+    }
+
+    func testPublisherLeadImageFillsImageFreeExtraction() async throws {
+        let story = "<article><h1>Race report</h1><p>\(prose("Race report text."))</p></article>"
+        let metadata = "<meta property='og:image' content='/media/race.jpg'>"
+        let url = "https://publisher.example/story"
+        let result = try await FeedService.extractArticle(page: metadata + story, url: url)
+        XCTAssertTrue(result.contains("https://publisher.example/media/race.jpg"))
+        let illustrated = story.replacingOccurrences(of: "</p>", with: "</p><img src='/action.jpg'>")
+        let existing = try await FeedService.extractArticle(page: metadata + illustrated, url: url)
+        XCTAssertTrue(existing.contains("action.jpg"))
+        XCTAssertFalse(existing.contains("/media/race.jpg"))
+    }
+
     func testExtractionExcludesAdjacentStoryWithMatchingHeadlineStyle() async throws {
         let page = """
         <meta property="og:title" content="Restoring the riverbank">
