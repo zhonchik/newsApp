@@ -62,6 +62,21 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertEqual(supplemental.components(separatedBy: "<img").count - 1, 2)
     }
 
+    func testTelegramReloadUsesOneCompletePostWhenPhotoSignaturesChange() throws {
+        let url = "https://t.me/example_channel/42"
+        let old = "<p>Channel preview</p><img src='https://cdn.example/photo?token=old'>"
+        let image = "<img src='https://cdn.example/photo?token=new'>"
+        for count in 1...2 {
+            let current = "<p>Current post</p>" + String(repeating: image, count: count)
+            let html = try ReaderContent.html(body: current, feed: old, baseURL: url)
+            XCTAssertEqual(html.components(separatedBy: "<img").count - 1, count)
+            XCTAssertFalse(html.contains("token=old"))
+        }
+        let restored = try ReaderContent.html(body: "", feed: old, baseURL: url)
+        XCTAssertTrue(restored.contains("Channel preview"))
+        XCTAssertEqual(restored.components(separatedBy: "<img").count - 1, 1)
+    }
+
     func testLeadPhotoSurvivesUnrelatedExtractedImages() throws {
         let photo = "https://cdn.example.com/photos/cover-share.png"
         let result = try ReaderContent.html(body: "<img src='https://assets.example/logo.svg'><p>Full story</p>", feed: "<img src='\(photo)'><p>Summary</p>", baseURL: "https://publisher.example/news/article")

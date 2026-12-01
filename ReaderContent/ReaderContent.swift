@@ -5,9 +5,13 @@ public enum ReaderContent {
     /// Preserve publisher feed photos when full-text extraction omits them.
     /// Resolve relative URLs before sanitizing so WebKit and the cleaner agree.
     public static func html(body: String, feed: String, baseURL: String, hiddenText: String = "") throws -> String {
-        let document = try SwiftSoup.parse(body, baseURL)
+        // The channel preview and embed are complete versions of one Telegram post.
+        // Their signed photo URLs and surrounding markup may differ after a reload.
+        let telegram = ContentRules.isTelegram(baseURL)
+        let primary = telegram && body.isEmpty ? feed : body
+        let document = try SwiftSoup.parse(primary, baseURL)
         try ContentRules.clean(document, hiddenText: hiddenText)
-        let fallback = try SwiftSoup.parse(feed == body ? "" : feed, baseURL)
+        let fallback = try SwiftSoup.parse(telegram || feed == body ? "" : feed, baseURL)
         try ContentRules.clean(fallback, hiddenText: hiddenText)
         // Resolve publisher-provided alternatives before sanitization drops srcset.
         try preferOriginalImages(in: document, baseURL: baseURL)

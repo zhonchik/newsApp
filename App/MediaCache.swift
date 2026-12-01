@@ -65,7 +65,7 @@ actor MediaCache {
     private nonisolated func format(_ article: ReaderDocument, hiddenText: String, previous: FormattedBody?) throws -> (body: FormattedBody, reused: Bool) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-13", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-14", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -80,7 +80,7 @@ actor MediaCache {
         let text = article.text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
         let fallback = "<p>" + text.replacingOccurrences(of: "\n", with: "<br>") + "</p>"
         let feed = ContentRules.isTelegram(article.url) ? article.feedHTML : ""
-        let source = article.html.isEmpty && article.text.isEmpty ? feed : article.html
+        let source = article.html.isEmpty ? feed : article.html
         let clean = try ReaderContent.html(body: source.isEmpty ? fallback : source, feed: feed, baseURL: article.url, hiddenText: hiddenText)
         let doc = try SwiftSoup.parseBodyFragment(clean)
         let nativeBody = try doc.body().flatMap(NativeArticleBody.parse)
