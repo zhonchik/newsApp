@@ -112,6 +112,10 @@ struct LibrarySnapshot: Sendable {
         return articles.first?.key ?? ""
     }
 }
+extension CachedArticle {
+    func isReadable(at url: String) -> Bool { revision > 0 || ContentRules.isTelegram(url) }
+}
+
 struct ReaderDocument: Codable, Sendable, Equatable {
     let hiddenText: String
     let key: String
@@ -123,6 +127,7 @@ struct ReaderDocument: Codable, Sendable, Equatable {
     let feedHTML: String
     let contentRevision: Int
     let published: Date
+    var hasArticleBody: Bool { contentRevision > 0 || ContentRules.isTelegram(url) }
     func replacingContent(title: String, html: String) -> Self {
         var copy = self; copy.title = title; copy.html = html
         return copy
@@ -135,7 +140,7 @@ struct ReaderDocument: Codable, Sendable, Equatable {
     }
     init(_ link: ArticleLink, content: CachedArticle) {
         hiddenText = link.hiddenText
-        key = link.key; title = link.title; source = link.source; url = link.url
+        key = link.key; title = content.publisherTitle ?? link.title; source = link.source; url = link.url
         text = content.text; html = content.html; feedHTML = content.feedHTML; published = link.published
         contentRevision = content.revision
     }

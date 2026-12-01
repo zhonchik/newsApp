@@ -75,6 +75,7 @@ final class LibraryCacheTests: XCTestCase {
             context.insert(feed)
             for index in 0..<4 {
                 let article = Article(item: item("saved-\(index)"), subscription: feed)
+                article.contentRevision = 1
                 article.queuePosition = index + 1
                 article.read = index == 0
                 article.readPosition = index == 0 ? 1 : 0
@@ -108,6 +109,7 @@ final class LibraryCacheTests: XCTestCase {
         let subscription = Subscription(name: "Feed", address: "https://example.com/feed", kind: "rss")
         context.insert(subscription)
         let article = Article(item: item("upgrade"), subscription: subscription)
+        article.contentRevision = 1
         article.html = "<figure><img src='https://example.com/original.jpg'></figure>"
         article.feedHTML = "<video src='https://example.com/clip.mp4'></video>"
         context.insert(article)
@@ -156,7 +158,22 @@ final class LibraryCacheTests: XCTestCase {
         XCTAssertEqual(snapshot.articles.first?.url, "https://example.com/saved")
         XCTAssertEqual(snapshot.articles.first?.read, true)
     }
-    @MainActor func testImportPublishesLinksAndCachesTextBeforeReturning() async throws {
+    func testAtomDiscoveryIgnoresPreviewLinksAndImages() throws {
+        let xml = """
+        <feed><entry>
+          <link rel="alternate" href="https://example.com/story"/>
+          <link rel="enclosure" href="https://example.com/photo"/>
+          <content><div><link href="https://example.com/related"/><img src="photo"/></div></content>
+          <summary><![CDATA[<img src="preview">Preview text]]></summary>
+        </entry></feed>
+        """
+        let entries = try FeedParser.parse(Data(xml.utf8))
+        XCTAssertEqual(entries.map(\.url), ["https://example.com/story"])
+        XCTAssertEqual(entries.first?.html, "")
+        XCTAssertEqual(entries.first?.text, "")
+    }
+
+    @MainActor func testRSSImportPublishesLinksWithoutCachingFeedText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let cache = MediaCache(directory: root, limitBytes: 4096)
@@ -168,7 +185,7 @@ final class LibraryCacheTests: XCTestCase {
         let links = try await worker.importItems([item("new")], subscriptionID: subscription.id, cache: cache)
         let link = try XCTUnwrap(links.first)
         let cached = await cache.article(link.key)
-        XCTAssertEqual(cached?.text, "Article text")
+        XCTAssertNil(cached)
         let snapshot = try await worker.snapshot()
         XCTAssertEqual(snapshot.articles.map(\.key), [link.key])
     }
@@ -199,7 +216,7 @@ final class LibraryCacheTests: XCTestCase {
         var changed = items[0]
         changed.html += "<img src='/revised.jpg'>"
         let revisions = try await worker.importItems([changed], subscriptionID: feed.id, cache: cache)
-        XCTAssertEqual(revisions.map(\.key), [saved.key])
+        XCTAssertTrue(revisions.isEmpty)
     }
 
     @MainActor func testMigrationRetainsOfflineBodyWhenReplacementDoesNotFit() async throws {

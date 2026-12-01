@@ -54,7 +54,7 @@ import os
     }
     init() {
         if let data = try? Data(contentsOf: Self.historyFile),
-           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root {
+           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root, root.document.hasArticleBody {
             history = saved; document = saved.current?.document; selection = root.key
         }
     }
@@ -218,8 +218,8 @@ import os
         }
         do {
             let content: CachedArticle
-            if let cached = await MediaCache.shared.article(key) { content = cached }
-            else if let legacy = try await worker.legacyBody(key) { content = legacy }
+            if let cached = await MediaCache.shared.article(key), cached.isReadable(at: link.url) { content = cached }
+            else if let legacy = try await worker.legacyBody(key), legacy.isReadable(at: link.url) { content = legacy }
             else {
                 LaunchMetrics.mark("Selected body missing locally; publisher fetch started")
                 content = try await preparation.prepare(link)
@@ -311,7 +311,7 @@ import os
                 guard !Task.isCancelled else { return }
                 do {
                     let content = try await preparation.prepare(link)
-                    try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url)
+                    try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url)
                 } catch { /* Missing media is retried when selected or refreshed. */ }
             }
         }
@@ -342,7 +342,7 @@ import os
             renderVersion += 1
             updateFailed = false
             updateMessage = "Article updated"
-            do { try await MediaCache.shared.prefetchImages(content.html, feed: content.feedHTML, baseURL: link.url) }
+            do { try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url) }
             catch {
                 if selection == key, !Task.isCancelled {
                     updateMessage = "Article updated · some images are unavailable"

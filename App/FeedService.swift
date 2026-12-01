@@ -248,8 +248,8 @@ actor FeedService {
 final class FeedParser: NSObject, XMLParserDelegate {
     private var items: [RemoteArticle] = []
     private var fields: [String: String] = [:]
-    private var element = ""
-    private var active = false
+    private var element: String?
+    private var entryDepth = 0
     static func parse(_ data: Data) throws -> [RemoteArticle] {
         let delegate = FeedParser(), parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false; parser.delegate = delegate
@@ -257,29 +257,34 @@ final class FeedParser: NSObject, XMLParserDelegate {
         return delegate.items
     }
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
-        element = name
-        if name == "item" || name == "entry" { active = true; fields = [:] }
-        if active, ["media:content", "media:thumbnail", "enclosure"].contains(name),
-           let image = attributes["url"], name != "enclosure" || (attributes["type"] ?? "").hasPrefix("image/") {
-            fields["image"] = image
+        guard entryDepth > 0 else {
+            if name == "item" || name == "entry" { entryDepth = 1; fields = [:] }
+            return
         }
-        if active, name == "link", let href = attributes["href"], attributes["rel"] == nil || attributes["rel"] == "alternate" { fields["link"] = href }
+        entryDepth += 1
+        guard entryDepth == 2 else { return }
+        if name == "link", let href = attributes["href"] {
+            if attributes["rel"] == nil || attributes["rel"] == "alternate" { fields["link"] = href }
+        } else if ["link", "pubDate", "published", "updated", "dc:date"].contains(name) {
+            element = name
+        }
     }
-    func parser(_ parser: XMLParser, foundCharacters string: String) { if active { fields[element, default: ""] += string } }
-    func parser(_ parser: XMLParser, foundCDATA data: Data) { self.parser(parser, foundCharacters: String(decoding: data, as: UTF8.self)) }
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if entryDepth == 2, let element { fields[element, default: ""] += string }
+    }
+    func parser(_ parser: XMLParser, foundCDATA data: Data) {
+        if element != nil { self.parser(parser, foundCharacters: String(decoding: data, as: UTF8.self)) }
+    }
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        guard name == "item" || name == "entry" else { return }
-        active = false
+        guard entryDepth > 0 else { return }
+        if entryDepth == 2 { element = nil }
+        entryDepth -= 1
+        guard entryDepth == 0 else { return }
         func field(_ key: String) -> String { fields[key, default: ""].trimmingCharacters(in: .whitespacesAndNewlines) }
-        let url = field("link"), id = field("guid").isEmpty ? field("id") : field("guid")
-        guard let date = FeedService.date(["pubDate", "published", "updated", "dc:date"].map(field).first(where: { !$0.isEmpty }) ?? ""), !url.isEmpty else { return }
-        var html = ["content:encoded", "content", "description", "summary"].map(field).first(where: { !$0.isEmpty }) ?? ""
-        if !field("image").isEmpty, !html.contains("<img") {
-            let image = field("image").replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
-            html = "<img src=\"\(image)\">" + html
-        }
-        let text = (try? SwiftSoup.parse(html).text()) ?? html
-        items.append(RemoteArticle(id: id.isEmpty ? url : id, title: field("title"), url: url, text: text, published: date, html: html))
+        let url = field("link")
+        guard !url.isEmpty else { return }
+        let date = ["pubDate", "published", "updated", "dc:date"].lazy.compactMap { FeedService.date(field($0)) }.first
+        items.append(RemoteArticle(id: url, title: url, url: url, text: "", published: date ?? .distantPast, html: ""))
     }
 }
 

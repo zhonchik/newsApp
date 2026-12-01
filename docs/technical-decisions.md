@@ -42,7 +42,7 @@ Evidence: [ReaderPage](../App/ReaderPage.swift), [NativeArticleBody](../App/Nati
 
 ## T5. Bound media caching and preserve working files on refresh
 
-Apply least-recently-used eviction to managed content and media. Cap an individual cached media file at 80 MiB and also respect the available cache budget. Resolve normalized media URLs consistently across parsing, cache lookup, and rendering. After feed import, schedule image and poster warmup for new articles and detected feed-body revisions. Repeated unchanged items skip warmup. Reloading article text reuses available media. Direct videos can stream and use byte-range requests for seeking, with background caching triggered by playback. Preserve cached media if forced refresh fails. YouTube player storage is separate from the managed cache.
+Apply least-recently-used eviction to managed content and media. Cap an individual cached media file at 80 MiB and also respect the available cache budget. Resolve normalized media URLs consistently across parsing, cache lookup, and rendering. After feed import, schedule image and poster warmup for new article URLs and revised Telegram posts. Repeated unchanged items skip warmup. Reloading article text reuses available media. Direct videos can stream and use byte-range requests for seeking, with background caching triggered by playback. Preserve cached media if forced refresh fails. YouTube player storage is separate from the managed cache.
 
 Evidence: [MediaCache](../App/MediaCache.swift), [MediaRequest](../ReaderContent/MediaRequest.swift), [MediaURL](../ReaderContent/MediaURL.swift), [NativeArticleView](../App/NativeArticleView.swift), and [MediaCacheTests](../Tests/ReaderRuntimeTests/MediaCacheTests.swift).
 
