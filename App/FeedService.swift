@@ -193,9 +193,22 @@ actor FeedService {
         const main = doc.querySelector('main, [role="main"], article');
         const imageFallback = main?.querySelector('img') ? main.innerHTML : '';
         const headline = normalizeTitle(heading?.textContent);
+        // Readability can keep the story text while dropping a separate lead-photo container.
+        const imageMeta = doc.head.querySelector('meta[property="og:image:secure_url"], meta[property="og:image"]')
+          || doc.head.querySelector('meta[name="twitter:image"]');
+        const declaredPhoto = imageMeta?.content.trim();
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');
         result.innerHTML = parsed?.content || imageFallback;
+        if (declaredPhoto && result.textContent.trim() && !result.querySelector('img, picture, video')) {
+          let photo;
+          try { photo = new URL(declaredPhoto, base.href); } catch {}
+          if (photo?.protocol === 'https:' && !photo.username && !photo.password) {
+            const img = doc.createElement('img');
+            img.src = photo.href;
+            result.prepend(img);
+          }
+        }
         // Readability can downgrade the source h1 to h2; the reader supplies the title.
         for (const node of result.querySelectorAll('h1, h2, [role="heading"][aria-level="1"]')) {
           if (headline && normalizeTitle(node.textContent) === headline) node.remove();

@@ -2,6 +2,18 @@ import XCTest
 @testable import ReaderRuntime
 
 final class ArticleExtractionTests: XCTestCase {
+    func testPublisherLeadImageFillsImageFreeExtraction() async throws {
+        let story = "<article><h1>Race report</h1><p>\(prose("Race report text."))</p></article>"
+        let metadata = "<meta property='og:image' content='/media/race.jpg'>"
+        let url = "https://publisher.example/story"
+        let result = try await FeedService.extractArticle(page: metadata + story, url: url)
+        XCTAssertTrue(result.contains("https://publisher.example/media/race.jpg"))
+        let illustrated = story.replacingOccurrences(of: "</p>", with: "</p><img src='/action.jpg'>")
+        let existing = try await FeedService.extractArticle(page: metadata + illustrated, url: url)
+        XCTAssertTrue(existing.contains("action.jpg"))
+        XCTAssertFalse(existing.contains("/media/race.jpg"))
+    }
+
     func testExtractionExcludesAdjacentStoryWithMatchingHeadlineStyle() async throws {
         let page = """
         <meta property="og:title" content="Restoring the riverbank">
