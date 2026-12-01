@@ -10,10 +10,10 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertTrue(result.contains("Complete article"))
         XCTAssertFalse(result.contains("Summary"))
     }
-    func testExtractedPhotoAvoidsDuplicateFeedPhoto() throws {
+    func testMirroredPreviewAndArticlePhotoBothSurvive() throws {
         let result = try ReaderContent.html(body: "<img src='//images.example/photos/cover.jpg'><p>Article</p>", feed: feed, baseURL: base)
         XCTAssertTrue(result.contains("https://images.example/"))
-        XCTAssertFalse(result.contains("https://cdn.example.com/"))
+        XCTAssertTrue(result.contains("https://cdn.example.com/"))
     }
     func testArticleImagesAtSamePathRetainDistinctOriginsAndQueryIDs() throws {
         let urls = ["https://cdn.example/image?id=1", "https://cdn.example/image?id=2",
@@ -33,14 +33,14 @@ final class ReaderContentTests: XCTestCase {
         let result = try ReaderContent.html(body: body, feed: feed, baseURL: base)
         let placements = result.components(separatedBy: "Full story")
         XCTAssertEqual(placements.count, 2)
-        for placement in placements { XCTAssertEqual(placement.components(separatedBy: "<img").count - 1, 1) }
+        XCTAssertEqual(placements.map { $0.components(separatedBy: "<img").count - 1 }, [2, 1])
         XCTAssertTrue(result.contains("src=\"https://cdn.example.com/photos/cover.jpg\""))
         XCTAssertTrue(result.contains("<figcaption>"))
         XCTAssertTrue(result.contains("The cover photo"))
         XCTAssertFalse(result.contains("/render/"))
     }
 
-    func testSizedPreviewAndBodyPhotoMatchWithoutTheOriginalURL() throws {
+    func testSizedPreviewAndBodyPhotoAreBothRendered() throws {
         let preview = "https://cdn.example.com/render/320x0/photos/cover.jpg"
         let fullSize = "https://cdn.example.com/render/1280x0/photos/cover.jpg"
         let other = "https://cdn.example.com/render/1280x0/other/cover.jpg"
@@ -48,10 +48,18 @@ final class ReaderContentTests: XCTestCase {
             body: "<p>Story</p><img src='\(fullSize)'><img src='\(other)'>",
             feed: "<img src='\(preview)'>", baseURL: base
         )
-        XCTAssertFalse(result.contains(preview))
+        XCTAssertTrue(result.contains(preview))
         XCTAssertTrue(result.contains(fullSize))
         XCTAssertTrue(result.contains(other))
-        XCTAssertEqual(result.components(separatedBy: "<img").count, 3)
+        XCTAssertEqual(result.components(separatedBy: "<img").count, 4)
+    }
+
+    func testRepeatedPhotosInOneTelegramMessage() throws {
+        let message = "<p>Post</p><img src='/p.jpg'><img src='/p.jpg'>"
+        let result = try ReaderContent.html(body: message, feed: message, baseURL: base)
+        XCTAssertEqual(result.components(separatedBy: "<img").count - 1, 2)
+        let supplemental = try ReaderContent.html(body: "<p>Story</p>", feed: message, baseURL: base)
+        XCTAssertEqual(supplemental.components(separatedBy: "<img").count - 1, 2)
     }
 
     func testLeadPhotoSurvivesUnrelatedExtractedImages() throws {

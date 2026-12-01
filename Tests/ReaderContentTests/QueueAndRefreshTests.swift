@@ -59,7 +59,7 @@ final class QueueAndRefreshTests: XCTestCase {
         let body = "<a href='/related-story'><img src='https://cdn.example.com/render/hash/400x0/photos/My%20Photo.jpg?lossy' alt='Photo'></a><p>Story</p>"
         let feed = "<img src='\(original)'>"
         let result = try ReaderContent.html(body: body, feed: feed, baseURL: "https://publisher.example.com/story")
-        XCTAssertEqual(result.components(separatedBy: "<img").count - 1, 1)
+        XCTAssertEqual(result.components(separatedBy: "<img").count - 1, 2)
         XCTAssertTrue(result.contains(original))
         XCTAssertFalse(result.contains("/render/"))
         XCTAssertTrue(result.contains("href=\"https://publisher.example.com/related-story\""))

@@ -19,11 +19,11 @@ final class MediaURLTests: XCTestCase {
         XCTAssertEqual(MediaURL.resolve(correct), correct)
         XCTAssertEqual(MediaURL.resolve("  " + malformed + "\n"), correct)
     }
-    func testCachedHTMLAndFeedFallbackAreRepairedAndDeduplicated() throws {
+    func testCachedHTMLAndFeedFallbackKeepBothRepairedPlacements() throws {
         let html = try ReaderContent.html(body: "<p>Story</p><img src='\(malformed)'>", feed: "<img src='\(correct)'>", baseURL: "https://publisher.example/news/story")
         XCTAssertTrue(html.contains(correct))
         XCTAssertFalse(html.contains("comhttps"))
-        XCTAssertEqual(html.components(separatedBy: "<img").count - 1, 1)
+        XCTAssertEqual(html.components(separatedBy: "<img").count - 1, 2)
         let fallback = try ReaderContent.html(body: "<p>Story</p>", feed: "<img src='\(malformed)'>", baseURL: "https://publisher.example/news/story")
         XCTAssertTrue(fallback.contains(correct))
         XCTAssertFalse(fallback.contains("comhttps"))

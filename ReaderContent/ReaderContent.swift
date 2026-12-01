@@ -7,7 +7,7 @@ public enum ReaderContent {
     public static func html(body: String, feed: String, baseURL: String, hiddenText: String = "") throws -> String {
         let document = try SwiftSoup.parse(body, baseURL)
         try ContentRules.clean(document, hiddenText: hiddenText)
-        let fallback = try SwiftSoup.parse(feed, baseURL)
+        let fallback = try SwiftSoup.parse(feed == body ? "" : feed, baseURL)
         try ContentRules.clean(fallback, hiddenText: hiddenText)
         // Resolve publisher-provided alternatives before sanitization drops srcset.
         try preferOriginalImages(in: document, baseURL: baseURL)
@@ -18,7 +18,6 @@ public enum ReaderContent {
             return (image, source)
         }
         let feedSources = feedImages.map { $0.1 }
-        var representedPreviews = Set<String>()
         for image in try document.select("img[src]") {
             guard let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL) else {
                 try image.remove()
@@ -26,12 +25,11 @@ public enum ReaderContent {
             }
             let original = MediaURL.originalImage(for: source, in: feedSources)
             let displaySource = original ?? source
-            if !feedImages.isEmpty { representedPreviews.insert(ArticleIdentity.previewKey(displaySource)) }
             try image.attr("src", displaySource)
             if original != nil { try image.attr("data-reader-original", "") }
         }
         var photos = ""
-        for (image, source) in feedImages where representedPreviews.insert(ArticleIdentity.previewKey(source)).inserted {
+        for (image, source) in feedImages {
             try image.attr("src", source)
             photos += try image.outerHtml()
         }

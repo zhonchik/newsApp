@@ -12,17 +12,4 @@ public enum ArticleIdentity {
         if parts.queryItems?.isEmpty == true { parts.queryItems = nil }
         return parts.string ?? url
     }
-    public static func imageKey(_ raw: String) -> String {
-        guard var parts = URLComponents(string: raw) else { return raw }
-        parts.host = parts.host?.lowercased()
-        parts.fragment = nil
-        parts.percentEncodedPath = MediaURL.imagePath(parts.percentEncodedPath)
-        return parts.string ?? raw
-    }
-
-    // A feed preview can mirror a publisher photo on a different CDN.
-    static func previewKey(_ raw: String) -> String {
-        guard let parts = URLComponents(string: imageKey(raw)) else { return raw }
-        return parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
-    }
 }
