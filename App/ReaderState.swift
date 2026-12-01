@@ -54,7 +54,7 @@ import os
     }
     init() {
         if let data = try? Data(contentsOf: Self.historyFile),
-           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root, root.document.hasArticleBody {
+           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root, root.hasArticleBody {
             history = saved; document = saved.current?.document; selection = root.key
         }
     }
