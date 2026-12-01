@@ -15,6 +15,14 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertTrue(result.contains("https://images.example/"))
         XCTAssertFalse(result.contains("https://cdn.example.com/"))
     }
+    func testArticleImagesAtSamePathRetainDistinctOriginsAndQueryIDs() throws {
+        let urls = ["https://cdn.example/image?id=1", "https://cdn.example/image?id=2",
+                    "https://another.example/image?id=1"]
+        let body = (urls + [urls[0]]).map { "<img src='\($0)'>" }.joined()
+        let result = try ReaderContent.html(body: body, feed: "", baseURL: base)
+        for url in urls { XCTAssertEqual(result.components(separatedBy: url).count, 2) }
+    }
+
     func testCaptionedPhotoReplacesRepeatedPreviewRendition() throws {
         let body = """
         <img src="https://cdn.example.com/render/320x0/photos/cover.jpg">

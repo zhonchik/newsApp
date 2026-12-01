@@ -41,7 +41,8 @@ public enum ReaderContent {
             if original != nil { try image.attr("data-reader-original", "") }
         }
         var photos = ""
-        for (image, source) in feedImages where seen[ArticleIdentity.imageKey(source)] == nil {
+        var representedPreviews = Set(seen.keys.map(ArticleIdentity.previewKey))
+        for (image, source) in feedImages where representedPreviews.insert(ArticleIdentity.previewKey(source)).inserted {
             seen[ArticleIdentity.imageKey(source)] = image
             try image.attr("src", source)
             photos += try image.outerHtml()

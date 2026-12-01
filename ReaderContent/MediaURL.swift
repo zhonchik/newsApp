@@ -16,8 +16,7 @@ public enum MediaURL {
         }
     }
 
-    static func imagePath(_ url: URL) -> String {
-        let path = url.path
+    static func imagePath(_ path: String) -> String {
         guard let dimensions = path.range(of: #"/[0-9]+x[0-9]+(?=/[^/])"#, options: .regularExpression) else {
             return path
         }
