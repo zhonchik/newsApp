@@ -22,7 +22,9 @@ enum ReaderAppearance {
     static let articleFontFamily = "ui-serif, Georgia, serif"
     static let bodyScale = 1.15
     static let lineHeight = 1.7
-    static let darkWeight = 350
+    // WebKit rounds intermediate weights for ui-serif. Use the same platform
+    // weight in both renderers so dark-mode text keeps the same appearance.
+    static let darkWeight = 300
     static let regularWeight = 400
 
     static func bodyWeight(dark: Bool, increasedContrast: Bool) -> Int {
@@ -32,10 +34,10 @@ enum ReaderAppearance {
     static func stylesheet(_ palette: ReaderPalette) -> String {
         """
         :root { color-scheme: light dark; font: -apple-system-body; }
-        body { color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
+        body { font-family:\(articleFontFamily); color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
         @media (prefers-color-scheme: dark) { body { color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); } }
-        article, article *, h1 { font-family:\(articleFontFamily); }
-        article { font-size:\(bodyScale)em; line-height:\(lineHeight); }
+        article * { font-family:inherit; }
+        article { font-size:\(bodyScale)em; line-height:\(lineHeight); font-weight:\(regularWeight); }
         article p { margin-block:0 1em; }
         article, h1 { -webkit-hyphens:auto; hyphens:auto; }
         pre, code, kbd, samp { -webkit-hyphens:none; hyphens:none; }

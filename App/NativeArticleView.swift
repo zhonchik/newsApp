@@ -35,18 +35,19 @@ struct NativeArticleView: View {
     private var bodySize: CGFloat { NSFont.preferredFont(forTextStyle: .body, options: [:]).pointSize }
     #endif
 
-    private var bodyTypeface: PlatformFont {
-        let size = bodySize * ReaderAppearance.bodyScale
-        let weight = ReaderAppearance.bodyWeight(dark: scheme == .dark, increasedContrast: contrast == .increased)
-        // CSS 350 lies halfway between Apple's light (300) and regular (400).
-        let fraction = CGFloat(400 - weight) / 100
-        let system = PlatformFont.systemFont(ofSize: size, weight: .init(rawValue: PlatformFont.Weight.light.rawValue * fraction))
-        guard let serif = system.fontDescriptor.withDesign(.serif) else { return system }
+    private func bodyLineSpacing(size: CGFloat, weight: PlatformFont.Weight) -> CGFloat {
+        let system = PlatformFont.systemFont(ofSize: size, weight: weight)
+        let typeface: PlatformFont
+        if let serif = system.fontDescriptor.withDesign(.serif) {
         #if os(iOS)
-        return UIFont(descriptor: serif, size: size)
+            typeface = UIFont(descriptor: serif, size: size)
         #else
-        return NSFont(descriptor: serif, size: size) ?? system
+            typeface = NSFont(descriptor: serif, size: size) ?? system
         #endif
+        } else {
+            typeface = system
+        }
+        return max(0, size * ReaderAppearance.lineHeight - (typeface.ascender - typeface.descender + typeface.leading))
     }
 
     private var ink: Color {
@@ -58,7 +59,11 @@ struct NativeArticleView: View {
         return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
     var body: some View {
-        let typeface = bodyTypeface
+        let size = bodySize * ReaderAppearance.bodyScale
+        let weight = ReaderAppearance.bodyWeight(dark: scheme == .dark, increasedContrast: contrast == .increased)
+        let light = weight == ReaderAppearance.darkWeight
+        let paragraphFont = Font.system(size: size, weight: light ? .light : .regular, design: .serif)
+        let paragraphSpacing = bodyLineSpacing(size: size, weight: light ? .light : .regular)
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .omitted))")
@@ -67,7 +72,7 @@ struct NativeArticleView: View {
                     Text(displayTitle ?? article.title).font(.system(.title2, design: .serif).bold()).accessibilityAddTraits(.isHeader)
                 }
                 ForEach(content.blocks.indices, id: \.self) { index in
-                    block(content.blocks[index], index: index, typeface: typeface)
+                    block(content.blocks[index], index: index, paragraphFont: paragraphFont, paragraphSpacing: paragraphSpacing)
                 }
                 if let url = URL(string: article.url) { Link(destination: url) { Text("Original article").underline() }
                     .environment(\.openURL, OpenURLAction { .systemAction($0) }) }
@@ -101,19 +106,17 @@ struct NativeArticleView: View {
         #endif
     }
 
-    @ViewBuilder private func block(_ block: NativeArticleBody.Block, index: Int, typeface: PlatformFont) -> some View {
+    @ViewBuilder private func block(_ block: NativeArticleBody.Block, index: Int, paragraphFont: Font, paragraphSpacing: CGFloat) -> some View {
         switch block {
         case .text(let style, _):
             let font: Font = switch style {
             case .heading: .system(.title2, design: .serif).bold()
             case .subheading: .system(.headline, design: .serif)
             case .caption: .system(.caption, design: .serif)
-            case .paragraph, .quote: Font(typeface)
+            case .paragraph, .quote: paragraphFont
             }
-            let naturalHeight = typeface.ascender - typeface.descender + typeface.leading
-            let spacing = max(0, typeface.pointSize * ReaderAppearance.lineHeight - naturalHeight)
             Text(displayText[index] ?? AttributedString()).font(font).textSelection(.enabled)
-                .lineSpacing(style == .paragraph || style == .quote ? spacing : 5)
+                .lineSpacing(style == .paragraph || style == .quote ? paragraphSpacing : 5)
                 .padding(.leading, style == .quote ? 12 : 0)
                 .overlay(alignment: .leading) { if style == .quote { Rectangle().fill(.tint).frame(width: 3) } }
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])
