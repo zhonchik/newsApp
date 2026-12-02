@@ -223,7 +223,9 @@ actor FeedService {
               try { return new URL(img.getAttribute('src'), base.href).href === new URL(declaredPhoto, base.href).href; }
               catch { return false; }
             }) : null;
-        const headerPhoto = headerImage && (headerImage.closest('figure, picture') || headerImage).cloneNode(true);
+        const headerFigure = headerImage?.closest('figure');
+        const headerPhoto = headerImage && (storyHeader.contains(headerFigure) ? headerFigure
+          : headerImage.closest('picture') || headerImage).cloneNode(true);
         if (headerImage) headerImage.setAttribute('data-reader-header-photo', '');
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');

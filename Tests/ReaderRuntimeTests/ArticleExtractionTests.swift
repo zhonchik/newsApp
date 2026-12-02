@@ -52,6 +52,33 @@ final class ArticleExtractionTests: XCTestCase {
                           try XCTUnwrap(result.range(of: "race.jpg")).lowerBound)
     }
 
+    func testRecoveredResponsiveHeaderPhotoKeepsArticleInNativeReader() async throws {
+        let url = try XCTUnwrap(URL(string: "https://publisher.example/report"))
+        let page = """
+        <meta property="og:image" content="/cover.jpg">
+        <article><header><h1>Field report</h1>
+          <figure><picture><source srcset="/cover.webp" type="image/webp">
+            <img src="/cover.jpg" alt="Survey site"></picture><figcaption>Survey site caption</figcaption></figure>
+        </header><div><p>\(prose("The report describes the survey."))</p>
+          <img src="/inline.jpg"><p>\(prose("The findings follow."))</p></div></article>
+        """
+        let extracted = try await FeedService.extractArticle(page: page, url: url.absoluteString)
+        let document = ReaderDocument(url: url, title: "Field report", html: extracted)
+        let rendered = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0))
+        let blocks = try XCTUnwrap(rendered.nativeBody).blocks
+
+        let photos = blocks.compactMap { block -> String? in
+            guard case .image(let url, _, _, _) = block else { return nil }
+            return url.lastPathComponent
+        }
+        let captions = blocks.compactMap { block -> String? in
+            guard case .text(.caption, let runs) = block else { return nil }
+            return runs.map(\.text).joined()
+        }
+        XCTAssertEqual(photos, ["cover.jpg", "inline.jpg"])
+        XCTAssertEqual(captions, ["Survey site caption"])
+    }
+
     func testArticleMetadataIsOnlyUsedForAnImageFreeStory() async throws {
         let page = """
         <head><script type="application/ld+json">

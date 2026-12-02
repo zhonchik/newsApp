@@ -64,6 +64,11 @@ public enum ReaderContent {
         try whitelist.addAttributes("dfn", "title")
         let clean = try SwiftSoup.clean(document.body()?.html() ?? body, baseURL, whitelist) ?? ""
         let safe = try SwiftSoup.parse(clean)
+        // The cleaner unwraps picture elements, leaving their fallback img.
+        // Keep source elements only for video so orphaned sources cannot force WebKit rendering.
+        for source in try safe.select("source") where !source.parents().contains(where: { $0.tagName() == "video" }) {
+            try source.remove()
+        }
         for video in try safe.select("video") {
             try video.attr("controls", "").attr("playsinline", "").attr("preload", "metadata")
         }
