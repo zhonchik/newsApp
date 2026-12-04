@@ -3,6 +3,22 @@ import ReaderContent
 import SwiftSoup
 @testable import ReaderRuntime
 
+private let headlinePhotoPage = """
+<title>Field report</title>
+<meta property="og:image" content="/cover.jpg">
+<article><header><h1>Field report</h1>
+  <figure><picture><source srcset="/cover.webp" type="image/webp">
+    <img src="/cover.jpg" alt="Survey site"></picture><figcaption>Survey site caption</figcaption></figure>
+</header><div><p>The report describes the survey. Local volunteers recorded changes across the site over
+several months. The survey team compared observations from each visit, recorded the results in a field
+notebook, and discussed the findings with residents before publishing the report.</p>
+<img src="/inline.jpg"><p>The findings follow. The team will return next month to measure changes in
+water quality and wildlife. Volunteers will repeat the survey at the same sites across the river valley
+and compare their observations with the field notes from the first visit.</p></div></article>
+"""
+
+private let captionWithCredit = "Survey site caption <small><a href=\"/photographer\"><em>Photo credit</em></a></small>"
+
 final class ArticleExtractionTests: XCTestCase {
     func testReaderPhotoPlacementsAcrossHeaderAndGalleryLayouts() async throws {
         let url = "https://publisher.example/story"
@@ -54,29 +70,69 @@ final class ArticleExtractionTests: XCTestCase {
 
     func testRecoveredResponsiveHeaderPhotoKeepsArticleInNativeReader() async throws {
         let url = try XCTUnwrap(URL(string: "https://publisher.example/report"))
-        let page = """
-        <meta property="og:image" content="/cover.jpg">
-        <article><header><h1>Field report</h1>
-          <figure><picture><source srcset="/cover.webp" type="image/webp">
-            <img src="/cover.jpg" alt="Survey site"></picture><figcaption>Survey site caption</figcaption></figure>
-        </header><div><p>\(prose("The report describes the survey."))</p>
-          <img src="/inline.jpg"><p>\(prose("The findings follow."))</p></div></article>
-        """
-        let extracted = try await FeedService.extractArticle(page: page, url: url.absoluteString)
-        let document = ReaderDocument(url: url, title: "Field report", html: extracted)
-        let rendered = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0))
-        let blocks = try XCTUnwrap(rendered.nativeBody).blocks
+        let credited = headlinePhotoPage.replacingOccurrences(of: "Survey site caption", with: captionWithCredit)
+        let creditedWithoutSource = credited.replacingOccurrences(of: #"<source srcset="/cover.webp" type="image/webp">"#, with: "")
+        for page in [headlinePhotoPage, credited, creditedWithoutSource] {
+            let extracted = try await FeedService.extractArticle(page: page, url: url.absoluteString)
+            let document = ReaderDocument(url: url, title: "Field report", html: extracted)
+            let rendered = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0))
+            let blocks = try XCTUnwrap(rendered.nativeBody).blocks
 
-        let photos = blocks.compactMap { block -> String? in
-            guard case .image(let url, _, _, _) = block else { return nil }
-            return url.lastPathComponent
+            let photos = blocks.compactMap { block -> String? in
+                guard case .image(let url, _, _, _) = block else { return nil }
+                return url.lastPathComponent
+            }
+            let captions = blocks.compactMap { block -> [NativeArticleBody.Run]? in
+                guard case .text(.caption, let runs) = block else { return nil }
+                return runs
+            }
+            XCTAssertEqual(photos, ["cover.jpg", "inline.jpg"])
+            XCTAssertEqual(captions.count, 1)
+            let runs = try XCTUnwrap(captions.first)
+            if page == headlinePhotoPage {
+                XCTAssertEqual(runs.map(\.text).joined(), "Survey site caption")
+            } else {
+                XCTAssertEqual(runs.map(\.text).joined(), "Survey site caption Photo credit")
+                let credit = try XCTUnwrap(runs.first { $0.text == "Photo credit" })
+                XCTAssertTrue(credit.italic)
+                XCTAssertEqual(credit.link?.absoluteString, "https://publisher.example/photographer")
+            }
         }
-        let captions = blocks.compactMap { block -> String? in
-            guard case .text(.caption, let runs) = block else { return nil }
-            return runs.map(\.text).joined()
+    }
+
+    func testSavedArticleRecoversMissingCaptionWhenPublisherBecomesReachable() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaCache(directory: directory)
+        let url = "https://publisher.example/report"
+        let subscription = Subscription(name: "Field reports", address: "https://publisher.example/feed", kind: "rss")
+        let item = RemoteArticle(id: "report", title: "Field report", url: url, text: "", published: .distantPast, html: "")
+        let link = ArticleLink(Article(item: item, subscription: subscription), hiddenText: "")
+        let old = CachedArticle(text: "Field report", html: "<picture><source srcset='/cover.webp'><img src='/cover.jpg'></picture><p>Field report</p>",
+                                feedHTML: "", revision: 18, publisherTitle: "Field report")
+        try await cache.storeArticle(old, key: link.key)
+
+        func makeSession(_ handler: AnyClass) -> URLSession {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [handler]
+            return URLSession(configuration: configuration)
         }
-        XCTAssertEqual(photos, ["cover.jpg", "inline.jpg"])
-        XCTAssertEqual(captions, ["Survey site caption"])
+        let offline = makeSession(OfflineCaptionPublisherProtocol.self)
+        let online = makeSession(CaptionPublisherProtocol.self)
+        defer { offline.invalidateAndCancel(); online.invalidateAndCancel() }
+        let offlinePreparation = ArticlePreparation(cache: cache, service: FeedService(session: offline))
+        let offlineContent = try await offlinePreparation.prepare(link)
+        XCTAssertEqual(offlineContent, old)
+        let savedDocument = ReaderDocument(link, content: offlineContent)
+        let savedPage = await ReaderPage.prepare(.init(article: savedDocument, hiddenText: "", palette: .saved(), version: 0), cache: cache)
+        XCTAssertNotNil(savedPage.nativeBody)
+
+        let preparation = ArticlePreparation(cache: cache, service: FeedService(session: online))
+        let refreshed = try await preparation.prepare(link)
+        XCTAssertEqual(refreshed.revision, ContentRules.revision)
+        XCTAssertTrue(refreshed.html.contains("<figcaption>Survey site caption</figcaption>"))
+        let reopened = try await offlinePreparation.prepare(link)
+        XCTAssertEqual(reopened, refreshed)
     }
 
     func testArticleMetadataIsOnlyUsedForAnImageFreeStory() async throws {
@@ -220,5 +276,27 @@ final class ArticleExtractionTests: XCTestCase {
         opening + """
          Local volunteers recorded changes across the site over several months. The survey team compared observations from each visit, recorded the results in a field notebook, and discussed the findings with residents before publishing the report.
         """
+    }
+}
+
+private class CaptionPublisherProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(headlinePhotoPage.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+private final class OfflineCaptionPublisherProtocol: CaptionPublisherProtocol {
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
 }
