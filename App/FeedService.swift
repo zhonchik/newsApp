@@ -6,13 +6,19 @@ import SwiftSoup
 import WebKit
 
 actor FeedService {
-    private static let session: URLSession = {
+    private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = true
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
         return URLSession(configuration: configuration)
     }()
+    private let session: URLSession?
+
+    init(session: URLSession? = nil) {
+        self.session = session
+    }
+
     func itemsWithRetry(address: String, kind: String) async throws -> [RemoteArticle] {
         try await NetworkRetry.perform { try await items(address: address, kind: kind) }
     }
@@ -20,7 +26,7 @@ actor FeedService {
     func fetch(_ raw: String) async throws -> Data {
         guard let url = URL(string: raw), url.scheme == "https" else { throw URLError(.badURL) }
         var request = URLRequest(url: url); request.timeoutInterval = 15
-        let (bytes, response) = try await Self.session.bytes(for: request)
+        let (bytes, response) = try await (session ?? Self.defaultSession).bytes(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
         var data = Data()
         for try await byte in bytes {
@@ -223,7 +229,9 @@ actor FeedService {
               try { return new URL(img.getAttribute('src'), base.href).href === new URL(declaredPhoto, base.href).href; }
               catch { return false; }
             }) : null;
-        const headerPhoto = headerImage && (headerImage.closest('figure, picture') || headerImage).cloneNode(true);
+        const headerFigure = headerImage?.closest('figure');
+        const headerPhoto = headerImage && (storyHeader.contains(headerFigure) ? headerFigure
+          : headerImage.closest('picture') || headerImage).cloneNode(true);
         if (headerImage) headerImage.setAttribute('data-reader-header-photo', '');
         const parsed = new Readability(doc).parse();
         const result = doc.createElement('div');

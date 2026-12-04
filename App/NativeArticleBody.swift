@@ -62,6 +62,7 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
             case "figcaption": next = .caption
             case "b", "strong": nested.bold = true; boundary = false
             case "i", "em": nested.italic = true; boundary = false
+            case "small" where style == .caption: boundary = false
             case "span": boundary = false
             case "a":
                 let href = try e.attr("href")

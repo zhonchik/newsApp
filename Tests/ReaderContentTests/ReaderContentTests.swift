@@ -54,6 +54,18 @@ final class ReaderContentTests: XCTestCase {
         XCTAssertEqual(result.components(separatedBy: "<img").count, 4)
     }
 
+    func testPictureSourcesAreRemovedWhileVideoSourcesRemain() throws {
+        let body = """
+        <picture><source type="image/webp" srcset="/cover.webp"><img src="/cover.jpg"></picture>
+        <video><source type="video/mp4" src="https://publisher.example/report.mp4"></video>
+        """
+        let result = try ReaderContent.html(body: body, feed: "", baseURL: base)
+        XCTAssertTrue(result.contains("https://publisher.example/cover.jpg"))
+        XCTAssertFalse(result.contains("image/webp"))
+        XCTAssertEqual(result.components(separatedBy: "<source").count - 1, 1)
+        XCTAssertTrue(result.contains("https://publisher.example/report.mp4"))
+    }
+
     func testRepeatedPhotosInOneTelegramMessage() throws {
         let message = "<p>Post</p><img src='/p.jpg'><img src='/p.jpg'>"
         let result = try ReaderContent.html(body: message, feed: message, baseURL: base)

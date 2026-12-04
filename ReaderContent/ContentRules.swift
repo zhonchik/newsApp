@@ -2,7 +2,8 @@ import Foundation
 import SwiftSoup
 
 public enum ContentRules {
-    public static let revision = 18
+    // Refresh saved publisher extracts that could have omitted the headline photo caption.
+    public static let revision = 19
 
     public static let adSelector = ".ad, .ads, .advertisement, .ad-banner, .adv-banner, [id^=ad-banner-], [id^=adv-banner-], [data-ad], [data-ad-client], [data-ad-slot], [data-erid], [data-ad-unit], [data-ad-placement], ins.adsbygoogle, ad-banner, ad-slot"
     public static let adLabels = ["advertisement", "реклама"]
