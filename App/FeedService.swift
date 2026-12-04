@@ -13,10 +13,10 @@ actor FeedService {
         configuration.timeoutIntervalForResource = 30
         return URLSession(configuration: configuration)
     }()
-    private let session: URLSession
+    private let session: URLSession?
 
     init(session: URLSession? = nil) {
-        self.session = session ?? Self.defaultSession
+        self.session = session
     }
 
     func itemsWithRetry(address: String, kind: String) async throws -> [RemoteArticle] {
@@ -26,7 +26,7 @@ actor FeedService {
     func fetch(_ raw: String) async throws -> Data {
         guard let url = URL(string: raw), url.scheme == "https" else { throw URLError(.badURL) }
         var request = URLRequest(url: url); request.timeoutInterval = 15
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await (session ?? Self.defaultSession).bytes(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
         var data = Data()
         for try await byte in bytes {

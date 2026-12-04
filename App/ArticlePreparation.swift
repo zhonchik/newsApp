@@ -7,11 +7,12 @@ import SwiftSoup
 /// Network, parsing, and cache writes are isolated from the main actor.
 actor ArticlePreparation {
     private var running: [String: (id: UUID, task: Task<CachedArticle, Error>)] = [:]
-    private let cache: MediaCache
+    private let cacheOverride: MediaCache?
     private let service: FeedService
+    private var cache: MediaCache { cacheOverride ?? .shared }
 
-    init(cache: MediaCache = .shared, service: FeedService = FeedService()) {
-        self.cache = cache
+    init(cache: MediaCache? = nil, service: FeedService = FeedService()) {
+        self.cacheOverride = cache
         self.service = service
     }
 
