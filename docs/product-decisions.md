@@ -39,10 +39,11 @@ Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtraction
 ## P5. Responsive reading and user controls
 
 - Use the selected Apple system serif family consistently across native and web article content, including captions, headings, and tables, regardless of subscription type. Preserve semantic emphasis and heading sizes. This clarifies the user’s request for consistent article fonts and the earlier choice in commit `a183ea3`.
+- Apply the reader’s regular text weight throughout each article, including captions, metadata, and links. Request weight 350 in dark mode and 400 in light mode or with Increased Contrast. Headings and explicit emphasis keep their semantic styling.
 
 - Prefer a saved, readable article at launch and keep the previous page available while preparing a new one. Restore the reading session before network access can affect it.
 - Offer independent light and dark text and background colors with previews and reset. Follow system appearance and accessibility settings. Settings groups subscriptions, colors, and cache controls.
 - Show usage for the managed article and media cache. Default to 512 MiB and offer limits from 64 to 8192 MiB. Cache eviction preserves the saved library and its article links. Offline images and videos depend on cached availability.
 - Offer a local-only edition for users without CloudKit provisioning and a CloudKit edition for library sync. The local reading session is distinct from the synced queue selection.
 
-Evidence: [CurrentApp](../App/CurrentApp.swift), [NativeArticleTests](../Tests/ReaderRuntimeTests/NativeArticleTests.swift), [SettingsView](../App/SettingsView.swift), [ThemeSettings](../App/ThemeSettings.swift), and [project.yml](../project.yml).
+Evidence: [CurrentApp](../App/CurrentApp.swift), [ReaderAppearance](../App/ReaderAppearance.swift), [NativeArticleTests](../Tests/ReaderRuntimeTests/NativeArticleTests.swift), [NativeLayoutTests](../Tests/ReaderRuntimeTests/NativeLayoutTests.swift), [SettingsView](../App/SettingsView.swift), [ThemeSettings](../App/ThemeSettings.swift), and [project.yml](../project.yml).
