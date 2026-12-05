@@ -9,26 +9,41 @@ import ReaderContent
 final class NativeLayoutTests: XCTestCase {
     @MainActor func testWebArticleFontIsConsistentAcrossContentTypes() async throws {
         let view = WKWebView()
-        let html = """
-        <html><head><style>\(ReaderAppearance.stylesheet(.saved()))</style></head><body>
-        <article><p id="paragraph">English and русский текст</p><h2 id="heading">Heading</h2>
-        <table><tr><td id="cell">Table text</td></tr></table>
-        <figure><figcaption id="caption">Caption</figcaption></figure>
-        <blockquote id="quote">Quoted text</blockquote><strong id="strong">Emphasis</strong>
-        <header id="header">Article introduction</header></article></body></html>
+        let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = MediaCache(directory: cacheDirectory)
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let body = """
+        <p style="font: 12px monospace">English and русский текст <strong>Emphasis</strong> <em>Italic</em></p>
+        <h2>Heading</h2><table><tr><td>Table text</td></tr></table>
+        <figure><figcaption>Caption</figcaption></figure><blockquote>Quoted text</blockquote>
+        <pre><code>Sample code</code></pre><dfn title="A definition">Term</dfn>
         """
-        view.loadHTMLString(html, baseURL: nil)
-        for _ in 0..<100 {
-            if (try? await view.evaluateJavaScript("!!document.getElementById('paragraph')")) as? Bool == true { break }
-            try await Task.sleep(for: .milliseconds(50))
+        for url in ["https://publisher.example/story", "https://t.me/example/42"] {
+            let document = ReaderDocument(url: try XCTUnwrap(URL(string: url)), title: "Headline", html: body)
+            let page = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0), cache: cache)
+            guard case .web(let html) = page.content else { return XCTFail("Expected WebKit fallback") }
+            view.loadHTMLString(html, baseURL: nil)
+            let currentPage = "document.documentElement.dataset.readerKey === \(String(reflecting: document.key))"
+            for _ in 0..<100 {
+                if (try? await view.evaluateJavaScript(currentPage)) as? Bool == true { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let ready = try await view.evaluateJavaScript(currentPage)
+            XCTAssertEqual(ready as? Bool, true)
+            let families = try await view.evaluateJavaScript("""
+                const selectors = ['body', 'header', 'footer a', 'article', 'p', 'h2', 'td', 'figcaption',
+                                   'blockquote', 'strong', 'em', 'code', 'button[popovertarget]', '[popover]'];
+                if (document.querySelector('h1')) selectors.push('h1');
+                selectors.map(selector => getComputedStyle(document.querySelector(selector)).fontFamily);
+                """)
+            let values = try XCTUnwrap(families as? [String])
+            XCTAssertTrue(try XCTUnwrap(values.first).contains("ui-serif"))
+            XCTAssertEqual(Set(values).count, 1, "Every reader element must use the selected serif family for \(url)")
+            let weight = try await view.evaluateJavaScript("getComputedStyle(document.querySelector('strong')).fontWeight")
+            XCTAssertEqual(weight as? String, "700")
+            let style = try await view.evaluateJavaScript("getComputedStyle(document.querySelector('em')).fontStyle")
+            XCTAssertEqual(style as? String, "italic")
         }
-        let families = try await view.evaluateJavaScript("['paragraph','heading','cell','caption','quote','strong','header'].map(id => getComputedStyle(document.getElementById(id)).fontFamily)")
-        let values = try XCTUnwrap(families as? [String])
-        XCTAssertEqual(values.count, 7)
-        XCTAssertTrue(values[0].contains("ui-serif"))
-        XCTAssertEqual(Set(values).count, 1, "Every article element must use the selected serif family")
-        let weight = try await view.evaluateJavaScript("getComputedStyle(document.getElementById('strong')).fontWeight")
-        XCTAssertEqual(weight as? String, "700")
     }
 
     func testBodyWeightAcrossThemesAndContrastSettings() {
