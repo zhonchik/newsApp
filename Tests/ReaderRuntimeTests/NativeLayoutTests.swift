@@ -63,13 +63,13 @@ final class NativeLayoutTests: XCTestCase {
                     """)
                 let values = try XCTUnwrap(styles as? [String: Any])
                 let families = try XCTUnwrap(values["family"] as? [String])
-                XCTAssertEqual(Set(families), ["ui-serif"], "Every reader element must request the system serif for \(url)")
+                XCTAssertEqual(Set(families), ["system-ui"], "Every reader element must request the system font for \(url)")
                 let contrast = try XCTUnwrap(values["increasedContrast"] as? Bool)
                 let weight = ReaderAppearance.bodyWeight(dark: dark, increasedContrast: contrast)
                 XCTAssertEqual(Set(try XCTUnwrap(values["weight"] as? [String])), [String(weight)], url)
                 XCTAssertEqual(Set(try XCTUnwrap(values["bold"] as? [String])), ["700"])
                 XCTAssertEqual(values["italic"] as? String, "italic")
-                let nativeFont = try XCTUnwrap(ReaderAppearance.regularTypeface(size: 20, weight: weight))
+                let nativeFont = ReaderAppearance.regularTypeface(size: 20, weight: weight)
                 let expectedWidth = CTLineGetTypographicBounds(fontSampleLine(nativeFont), nil, nil, nil)
                 XCTAssertEqual(try XCTUnwrap(values["sampleWidth"] as? Double), expectedWidth, accuracy: 0.5, url)
             }
@@ -83,15 +83,19 @@ final class NativeLayoutTests: XCTestCase {
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: true, increasedContrast: true), 400)
     }
 
-    func testNativeArticleTypefaceMatchesTheAppleSystemSerif() throws {
-        let descriptor = try XCTUnwrap(NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body).withDesign(.serif))
+    func testNativeArticleUsesTheSystemFontAtTheRequestedWeight() throws {
+        let weightAxis = NSNumber(value: 0x77676874)
         for size: CGFloat in [10, 13, 15] {
-            let expected = try XCTUnwrap(NSFont(descriptor: descriptor, size: size)) as CTFont
+            let expected = NSFont.systemFont(ofSize: size) as CTFont
             let family = CTFontCopyFamilyName(expected) as String
             for weight in [ReaderAppearance.regularWeight, ReaderAppearance.darkWeight] {
-                let font = try XCTUnwrap(ReaderAppearance.regularTypeface(size: size, weight: weight))
+                let font = ReaderAppearance.regularTypeface(size: size, weight: weight)
                 XCTAssertEqual(CTFontCopyFamilyName(font) as String, family)
                 XCTAssertEqual(CTFontGetSize(font), size)
+                let variations = CTFontCopyVariation(font) as NSDictionary?
+                if weight == ReaderAppearance.darkWeight {
+                    XCTAssertEqual((variations?[weightAxis] as? NSNumber)?.intValue, weight)
+                }
                 for item in CTLineGetGlyphRuns(fontSampleLine(font)) as NSArray {
                     let run = item as! CTRun
                     let attributes = CTRunGetAttributes(run) as NSDictionary

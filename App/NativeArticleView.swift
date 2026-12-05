@@ -40,17 +40,12 @@ struct NativeArticleView: View {
 
     private var typography: (body: Font, caption: Font, regular: Font, lineSpacing: CGFloat) {
         let baseSize = bodySize
-        let captionSize = self.captionSize
         let size = baseSize * ReaderAppearance.bodyScale
         let weight = ReaderAppearance.bodyWeight(dark: scheme == .dark, increasedContrast: contrast == .increased)
         let typeface = ReaderAppearance.regularTypeface(size: size, weight: weight)
-        let naturalHeight = typeface.map { CTFontGetAscent($0) + CTFontGetDescent($0) + CTFontGetLeading($0) } ?? size
-        func serifFont(_ size: CGFloat, typeface: CTFont?) -> Font {
-            typeface.map { Font($0) } ?? .system(size: size, design: ReaderAppearance.articleFontDesign)
-        }
-        return (serifFont(size, typeface: typeface),
-                serifFont(captionSize, typeface: ReaderAppearance.regularTypeface(size: captionSize, weight: weight)),
-                serifFont(baseSize, typeface: ReaderAppearance.regularTypeface(size: baseSize, weight: weight)),
+        let naturalHeight = CTFontGetAscent(typeface) + CTFontGetDescent(typeface) + CTFontGetLeading(typeface)
+        return (Font(typeface), Font(ReaderAppearance.regularTypeface(size: captionSize, weight: weight)),
+                Font(ReaderAppearance.regularTypeface(size: baseSize, weight: weight)),
                 max(0, size * ReaderAppearance.lineHeight - naturalHeight))
     }
 
@@ -70,7 +65,7 @@ struct NativeArticleView: View {
                     .font(typography.caption)
                 if !ContentRules.isTelegram(article.url) {
                     Text(displayTitle ?? article.title)
-                        .font(.system(.title2, design: ReaderAppearance.articleFontDesign).bold())
+                        .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
                 }
                 ForEach(content.blocks.indices, id: \.self) { index in
@@ -113,8 +108,8 @@ struct NativeArticleView: View {
         switch block {
         case .text(let style, _):
             let font: Font = switch style {
-            case .heading: .system(.title2, design: ReaderAppearance.articleFontDesign).bold()
-            case .subheading: .system(.headline, design: ReaderAppearance.articleFontDesign)
+            case .heading: .title2.bold()
+            case .subheading: .headline
             case .caption: captionFont
             case .paragraph, .quote: bodyFont
             }

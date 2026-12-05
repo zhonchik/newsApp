@@ -26,7 +26,6 @@ struct ReaderPalette: Sendable, Equatable {
 }
 
 enum ReaderAppearance {
-    static let articleFontDesign: Font.Design = .serif
     static let bodyScale = 1.15
     static let lineHeight = 1.7
     static let darkWeight = 350
@@ -37,26 +36,19 @@ enum ReaderAppearance {
         dark && !increasedContrast ? darkWeight : regularWeight
     }
 
-    static func regularTypeface(size: CGFloat, weight: Int) -> CTFont? {
-        guard let serif = systemSerif(size: size) else { return nil }
-        // Select the system serif before applying the weight variation.
-        let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(serif), weightAxis, CGFloat(weight))
-        return CTFontCreateCopyWithAttributes(serif, size, nil, descriptor)
-    }
-
-    private static func systemSerif(size: CGFloat) -> CTFont? {
+    static func regularTypeface(size: CGFloat, weight: Int) -> CTFont {
         #if os(iOS)
-        let base = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body)
-        return base.withDesign(.serif).map { UIFont(descriptor: $0, size: size) as CTFont }
+        let font = UIFont.systemFont(ofSize: size) as CTFont
         #else
-        let base = NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body)
-        return base.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) }.map { $0 as CTFont }
+        let font = NSFont.systemFont(ofSize: size) as CTFont
         #endif
+        let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(font), weightAxis, CGFloat(weight))
+        return CTFontCreateCopyWithAttributes(font, size, nil, descriptor)
     }
 
     static func stylesheet(_ palette: ReaderPalette) -> String {
         """
-        :root { color-scheme: light dark; font: -apple-system-body; font-family:ui-serif; }
+        :root { color-scheme: light dark; font: -apple-system-body; font-family:system-ui; }
         body { font-weight:\(regularWeight); color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
         @media (prefers-color-scheme: dark) {
             body { font-weight:\(darkWeight); color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); }

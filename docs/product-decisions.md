@@ -38,7 +38,7 @@ Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtraction
 
 ## P5. Responsive reading and user controls
 
-- Use the selected Apple system serif family consistently across native and web article content, including captions, headings, and tables, regardless of subscription type. Preserve semantic emphasis and heading sizes. This clarifies the user’s request for consistent article fonts and the earlier choice in commit `a183ea3`.
+- Use Apple’s default system typeface (SF Pro on iOS, iPadOS, and macOS) across native and web article content, including captions, headings, and tables, regardless of subscription type. Preserve semantic emphasis and heading sizes. The user chose this family to support an actual 350 weight in dark mode.
 - Apply the reader’s regular text weight throughout each article, including captions, metadata, and links. Request weight 350 in dark mode and 400 in light mode or with Increased Contrast. Headings and explicit emphasis keep their semantic styling.
 
 - Prefer a saved, readable article at launch and keep the previous page available while preparing a new one. Restore the reading session before network access can affect it.
