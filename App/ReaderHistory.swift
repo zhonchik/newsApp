@@ -7,6 +7,17 @@ struct ReaderHistory: Codable, Equatable, Sendable {
         var offset: Double = 0
     }
     private(set) var entries: [Entry] = []
+    static var file: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Current/reader-history.json")
+    }
+
+    static func load(from file: URL) -> Self? {
+        guard let data = try? Data(contentsOf: file),
+              let history = try? JSONDecoder().decode(Self.self, from: data),
+              history.root?.hasArticleBody == true else { return nil }
+        return history
+    }
     var root: ReaderDocument? { entries.first?.document }
     var current: Entry? { entries.last }
     var canGoHome: Bool { entries.count > 1 }
@@ -31,17 +42,21 @@ struct ReaderHistory: Codable, Equatable, Sendable {
         guard let index = entries.firstIndex(where: { $0.document.key == document.key }) else { return }
         entries[index].document = document
     }
-    mutating func scroll(key: String, offset: Double) {
-        guard offset.isFinite, let index = entries.firstIndex(where: { $0.document.key == key }) else { return }
-        entries[index].offset = max(0, offset)
+    @discardableResult mutating func scroll(key: String, offset: Double) -> Bool {
+        guard offset.isFinite, let index = entries.firstIndex(where: { $0.document.key == key }) else { return false }
+        let offset = max(0, offset)
+        guard abs(entries[index].offset - offset) >= 0.5 else { return false }
+        entries[index].offset = offset
+        return true
     }
 }
 
 /// Serializes disk writes off the UI actor and rejects out-of-order snapshots.
 actor ReaderHistoryWriter {
     private var latestRevision: UInt64 = 0
-    func save(_ history: ReaderHistory, to file: URL, revision: UInt64) throws {
+    func save(_ history: ReaderHistory, to file: URL? = nil, revision: UInt64) throws {
         guard revision > latestRevision else { return }
+        let file = file ?? ReaderHistory.file
         let data = try JSONEncoder().encode(history)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: .atomic)

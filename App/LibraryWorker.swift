@@ -76,10 +76,10 @@ import SwiftData
         }, subscriptions: subscriptions.map { SubscriptionInfo(id: $0.id, name: $0.name, address: $0.address, kind: $0.kind) }, savedKey: positions.first?.articleKey ?? "", previousIndices: previousIndices)
     }
     /// Sort only this refresh's new arrivals. Earlier import batches retain their positions.
-    func orderNewImports(after previousKeys: Set<String>) throws {
+    func orderNewImports(after previousIndices: [String: Int]) throws {
         let context = freshContext()
         let arrivals = try context.fetch(FetchDescriptor<Article>()).filter {
-            !$0.queued && !$0.read && !previousKeys.contains($0.key)
+            !$0.queued && !$0.read && previousIndices[$0.key] == nil
         }
         let positions = arrivals.map(\.queuePosition).sorted()
         let chronological = arrivals.sorted {

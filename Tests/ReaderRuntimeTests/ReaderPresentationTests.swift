@@ -14,14 +14,14 @@ final class ReaderPresentationTests: XCTestCase {
         for name in ["readerReady", "readerLink", "readerScroll"] {
             config.userContentController.add(observer, contentWorld: .defaultClient, name: name)
         }
-        let script = ReaderPresentation.navigation(initialOffset: 10) + "\nwindow.webkit.messageHandlers.readerReady.postMessage('ready');"
+        let script = ReaderPresentation.navigation(initialOffset: 420) + "\nwindow.webkit.messageHandlers.readerReady.postMessage('ready');"
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let web = WKWebView(frame: window.contentLayoutRect, configuration: config)
         window.contentView = web; window.orderFrontRegardless()
         defer { window.orderOut(nil) }
-        web.loadHTMLString("<html data-reader-scroll='420'><body style='height:4000px'><a id='internal' href='https://publisher.example/linked' target='_blank'>Linked</a><a id='original' href='https://publisher.example/root' data-reader-original-link>Original article</a></body></html>", baseURL: URL(string: "https://publisher.example/root"))
+        web.loadHTMLString("<html data-reader-key='story'><body style='height:4000px'><a id='internal' href='https://publisher.example/linked' target='_blank'>Linked</a><a id='original' href='https://publisher.example/root' data-reader-original-link>Original article</a></body></html>", baseURL: URL(string: "https://publisher.example/root"))
         await fulfillment(of: [ready], timeout: 20)
         var offset: Double = 0
         for _ in 0..<20 {
@@ -34,6 +34,36 @@ final class ReaderPresentationTests: XCTestCase {
         await fulfillment(of: [links], timeout: 10)
         XCTAssertEqual(observer.destinations, ["https://publisher.example/linked", "https://publisher.example/root"])
         XCTAssertEqual(observer.external, [false, true])
+    }
+
+    @MainActor func testScrollBurstReportsLatestOffsetAndLinkFlushesPendingOffset() async throws {
+        let ready = expectation(description: "Navigation script loaded")
+        let link = expectation(description: "Link intercepted")
+        let scroll = expectation(description: "Coalesced offset reported")
+        let observer = NavigationObserver(ready: ready, links: link)
+        observer.scroll = scroll
+        let config = WKWebViewConfiguration()
+        for name in ["readerReady", "readerLink", "readerScroll"] {
+            config.userContentController.add(observer, contentWorld: .defaultClient, name: name)
+        }
+        let script = ReaderPresentation.navigation(initialOffset: 0) + "\nwindow.webkit.messageHandlers.readerReady.postMessage('ready');"
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let web = WKWebView(frame: window.contentLayoutRect, configuration: config)
+        window.contentView = web; window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        web.loadHTMLString("<html data-reader-key='visit'><body style='height:4000px'><a id='link' href='https://publisher.example/linked'>Linked</a></body></html>", baseURL: nil)
+        await fulfillment(of: [ready], timeout: 20)
+        _ = try await web.evaluateJavaScript("for (let y = 10; y <= 200; y += 10) { window.scrollTo(0, y); window.dispatchEvent(new Event('scroll')); }")
+        await fulfillment(of: [scroll], timeout: 10)
+        XCTAssertEqual(observer.offsets, [200])
+        observer.scroll = nil
+        _ = try await web.evaluateJavaScript("window.scrollTo(0, 350); window.dispatchEvent(new Event('scroll')); document.getElementById('link').click();")
+        await fulfillment(of: [link], timeout: 10)
+        XCTAssertEqual(observer.offsets, [200, 350])
+        XCTAssertEqual(observer.scrollKeys, ["visit", "visit"])
+        XCTAssertEqual(observer.flushedOffsets, [350])
     }
 
     @MainActor func testLocalArticleReachesLayoutWhileImageRequestStalls() async throws {
@@ -105,9 +135,20 @@ final class ReaderPresentationTests: XCTestCase {
     let links: XCTestExpectation
     var destinations: [String] = []
     var external: [Bool] = []
+    var scroll: XCTestExpectation?
+    var offsets: [Double] = []
+    var scrollKeys: [String] = []
+    var flushedOffsets: [Double] = []
     init(ready: XCTestExpectation, links: XCTestExpectation) { self.ready = ready; self.links = links }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if message.name == "readerReady" { ready.fulfill() }
+        if message.name == "readerScroll", let value = message.body as? [String: Any],
+           let key = value["key"] as? String, let offset = value["offset"] as? Double {
+            offsets.append(offset)
+            scrollKeys.append(key)
+            if value["flush"] as? Bool == true { flushedOffsets.append(offset) }
+            scroll?.fulfill()
+        }
         if message.name == "readerLink", let value = message.body as? [String: Any] {
             destinations.append(value["url"] as? String ?? "")
             external.append(value["external"] as? Bool ?? false)

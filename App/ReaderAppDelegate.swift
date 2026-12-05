@@ -47,14 +47,14 @@ import os
                     try await worker.migrateContent()
                 } else {
                     let service = FeedService()
-                    let previousKeys = Set(try await worker.snapshot().articles.map(\.key))
+                    let previousIndices = try await worker.snapshot().indexByKey
                     for feed in try await worker.feedSubscriptions() {
                         try Task.checkCancellation()
                         do {
                             let items = try await service.itemsWithRetry(address: feed.address, kind: feed.kind)
                             try Task.checkCancellation()
                             _ = try await worker.importItems(items, subscriptionID: feed.id)
-                            try await worker.orderNewImports(after: previousKeys)
+                            try await worker.orderNewImports(after: previousIndices)
                         } catch {
                             try Task.checkCancellation()
                             succeeded = false

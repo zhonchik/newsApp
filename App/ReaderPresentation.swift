@@ -1,25 +1,43 @@
 enum ReaderPresentation {
     static func navigation(initialOffset: Double) -> String {
         """
-        let restoring = Number(document.documentElement.getAttribute('data-reader-scroll') ?? \(initialOffset));
+        const scrollKey = document.documentElement.getAttribute('data-reader-key');
+        let restoring = \(initialOffset) > 0 ? \(initialOffset) : null;
         const restoreUntil = Date.now() + 8000;
-        const reportScroll = () => window.webkit.messageHandlers.readerScroll.postMessage(window.scrollY);
+        let scrollTimer = null, lastOffset = null, lastFlushedOffset = null;
+        const reportScroll = (flush = false) => {
+          clearTimeout(scrollTimer);
+          scrollTimer = null;
+          const offset = window.scrollY;
+          if (!scrollKey || (flush ? offset === lastFlushedOffset : offset === lastOffset)) return;
+          lastOffset = offset;
+          lastFlushedOffset = flush ? offset : null;
+          window.webkit.messageHandlers.readerScroll.postMessage({key: scrollKey, offset, flush});
+        };
         const restore = () => {
           if (restoring === null) return;
-          window.scrollTo(0, restoring);
+          if (Math.abs(window.scrollY - restoring) >= 1) window.scrollTo(0, restoring);
           if (Date.now() >= restoreUntil) { restoring = null; reportScroll(); }
         };
         const stopRestore = () => { restoring = null; };
         for (const type of ['touchstart', 'pointerdown', 'wheel', 'keydown'])
           document.addEventListener(type, stopRestore, {passive: true});
-        new ResizeObserver(restore).observe(document.body);
-        setTimeout(restore, 8100);
-        window.addEventListener('scroll', () => { if (restoring === null) reportScroll(); }, {passive: true});
+        if (restoring !== null) {
+          const observer = new ResizeObserver(restore);
+          observer.observe(document.body);
+          setTimeout(() => { restore(); observer.disconnect(); }, 8100);
+        }
+        window.addEventListener('scroll', () => {
+          if (restoring === null && scrollTimer === null) scrollTimer = setTimeout(reportScroll, 100);
+        }, {passive: true});
+        const flushScroll = () => { if (restoring === null) reportScroll(true); };
+        window.addEventListener('pagehide', flushScroll);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) flushScroll(); });
         document.addEventListener('click', event => {
           const link = event.target.closest('a[href]');
           if (!link) return;
           event.preventDefault();
-          reportScroll();
+          reportScroll(true);
           window.webkit.messageHandlers.readerLink.postMessage({url: link.href, external: link.hasAttribute('data-reader-original-link')});
         });
         """

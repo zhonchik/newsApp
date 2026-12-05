@@ -1,4 +1,7 @@
+import Observation
 import XCTest
+import os
+import ReaderContent
 @testable import ReaderRuntime
 
 final class ReaderHistoryTests: XCTestCase {
@@ -52,6 +55,26 @@ final class ReaderHistoryTests: XCTestCase {
         XCTAssertEqual(restored.current?.document.html, child.html)
         XCTAssertEqual(restored.entries.map(\.offset), [123, 456])
     }
+
+    func testBackgroundRestoreReadsLongLinkedSessionWrittenInExistingFormat() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let root = document("root")
+        let body = String(repeating: "<p>Saved paragraph in an offline article.</p>", count: 8_000)
+        let child = document("linked").replacingContent(title: "Linked", html: body)
+        var session = ReaderHistory()
+        session.select(root)
+        session.scroll(key: root.key, offset: 320)
+        session.push(child)
+        session.scroll(key: child.key, offset: 2_000)
+        try JSONEncoder().encode(session).write(to: file, options: .atomic)
+
+        let saved = await Task.detached { ReaderHistory.load(from: file) }.value
+        let restored = try XCTUnwrap(saved)
+        XCTAssertEqual(restored, session)
+        XCTAssertEqual(restored.current?.document.html, body)
+        XCTAssertEqual(restored.entries.map(\.offset), [320, 2_000])
+    }
     func testNewQueueSelectionDiscardsPreviousHistoryAndPositions() {
         var history = ReaderHistory()
         let root = document("root"), next = document("next")
@@ -91,5 +114,42 @@ final class ReaderHistoryTests: XCTestCase {
         history.back()
         XCTAssertEqual(history.current?.offset, 90)
         XCTAssertEqual(history.current?.document.title, "Updated")
+    }
+
+    @MainActor func testFeedRefreshInvalidatesUnreadStatusWithoutInvalidatingTheDisplayedArticle() {
+        let subscription = Subscription(name: "Example", address: "https://publisher.example/feed.xml", kind: "rss")
+        func articleLink(_ story: String, hiddenText: String = "") -> ArticleLink {
+            let item = RemoteArticle(id: story, title: story, url: "https://publisher.example/\(story)", text: "", published: Date())
+            let article = Article(item: item, subscription: subscription)
+            return ArticleLink(article, hiddenText: hiddenText)
+        }
+        let active = articleLink("active", hiddenText: "From saved session")
+        let arrivals = (0..<32).map { articleLink("arrival-\($0)") }
+        let document = ReaderDocument(active, content: CachedArticle(text: "Long story", html: "<p>Long story</p>", feedHTML: ""))
+        let feeds = ReaderFeedState()
+        feeds.publish(LibrarySnapshot(articles: [active], subscriptions: [], savedKey: active.key), displaying: document)
+
+        let displayChanged = OSAllocatedUnfairLock(initialState: false)
+        let countChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking { _ = feeds.displayedHiddenText } onChange: { displayChanged.withLock { $0 = true } }
+        withObservationTracking { _ = feeds.unreadCount } onChange: { countChanged.withLock { $0 = true } }
+
+        feeds.updating = true
+        feeds.message = "Updating subscriptions"
+        feeds.publish(LibrarySnapshot(articles: [active] + arrivals, subscriptions: [], savedKey: active.key), displaying: document)
+        feeds.updating = false
+        XCTAssertEqual(feeds.unreadCount, 33)
+        XCTAssertTrue(countChanged.withLock { $0 })
+        XCTAssertFalse(displayChanged.withLock { $0 })
+
+        let updated = articleLink("active", hiddenText: "New filter")
+        feeds.publish(LibrarySnapshot(articles: [updated] + arrivals, subscriptions: [], savedKey: active.key), displaying: document)
+        XCTAssertTrue(displayChanged.withLock { $0 })
+        XCTAssertEqual(feeds.displayedHiddenText, "New filter")
+
+        feeds.publish(LibrarySnapshot(articles: arrivals, subscriptions: [], savedKey: ""), displaying: document)
+        XCTAssertEqual(feeds.displayedHiddenText, "New filter")
+        feeds.updateFilter(for: self.document("linked"))
+        XCTAssertEqual(feeds.displayedHiddenText, "")
     }
 }
