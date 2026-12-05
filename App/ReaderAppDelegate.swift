@@ -20,17 +20,17 @@ import os
 
     static func schedule() {
         submit(refreshID)
-        submit(maintenanceID)
+        submit(maintenanceID, after: 15 * 60)
     }
 
-    private static func submit(_ identifier: String) {
+    private static func submit(_ identifier: String, after delay: TimeInterval? = nil) {
         let request: BGTaskRequest
         if identifier == refreshID {
             request = BGAppRefreshTaskRequest(identifier: identifier)
             request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
         } else {
             request = BGProcessingTaskRequest(identifier: identifier)
-            request.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 3600)
+            request.earliestBeginDate = Date(timeIntervalSinceNow: delay ?? 6 * 3600)
         }
         do { try BGTaskScheduler.shared.submit(request) }
         catch { Logger().debug("Background scheduling unavailable: \(error.localizedDescription)") }
@@ -38,6 +38,12 @@ import os
 
     private static func run(_ task: BGTask) {
         submit(task.identifier)
+        var completed = false
+        @MainActor func complete(_ success: Bool) {
+            guard !completed else { return }
+            completed = true
+            task.setTaskCompleted(success: success)
+        }
         let work = Task {
             do {
                 let worker = try await LibraryContainer.shared.worker()
@@ -45,6 +51,13 @@ import os
                 var succeeded = true
                 if task.identifier == maintenanceID {
                     try await worker.migrateContent()
+                    let unread = try await worker.unreadLinks()
+                    await ArticleCacheWarmup.shared.discoverUnread(unread)
+                    await ArticleCacheWarmup.shared.runDue()
+                    try Task.checkCancellation()
+                    if let nextAttempt = await ArticleCacheWarmup.shared.nextAttempt {
+                        submit(maintenanceID, after: max(60, nextAttempt.timeIntervalSinceNow))
+                    }
                 } else {
                     let service = FeedService()
                     let previousIndices = try await worker.snapshot().indexByKey
@@ -53,7 +66,11 @@ import os
                         do {
                             let items = try await service.itemsWithRetry(address: feed.address, kind: feed.kind)
                             try Task.checkCancellation()
-                            _ = try await worker.importItems(items, subscriptionID: feed.id)
+                            let links = try await worker.importItems(items, subscriptionID: feed.id)
+                            if !links.isEmpty {
+                                await ArticleCacheWarmup.shared.enqueue(links)
+                                submit(maintenanceID, after: 15 * 60)
+                            }
                             try await worker.orderNewImports(after: previousIndices)
                         } catch {
                             try Task.checkCancellation()
@@ -61,10 +78,13 @@ import os
                         }
                     }
                 }
-                task.setTaskCompleted(success: succeeded && !Task.isCancelled)
-            } catch { task.setTaskCompleted(success: false) }
+                complete(succeeded && !Task.isCancelled)
+            } catch { complete(false) }
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            work.cancel()
+            Task { @MainActor in complete(false) }
+        }
     }
 }
 #endif

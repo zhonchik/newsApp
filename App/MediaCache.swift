@@ -7,9 +7,13 @@ import ImageIO
 import UniformTypeIdentifiers
 import WebKit
 import SwiftSoup
+import os
 
 actor MediaCache {
     static let shared = MediaCache()
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Current", category: "MediaCache")
+    private static let requestTimeout: TimeInterval = 60
+    private static let maximumMediaBytes = 80 * 1024 * 1024
     struct Entry: Codable, Sendable { let file: URL; let mime: String; let size: Int }
     private var pending: [URL: Task<Entry, Error>] = [:]
     private struct RenditionKey: Hashable {
@@ -33,7 +37,7 @@ actor MediaCache {
     private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 4
-        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = 180
         return URLSession(configuration: config)
     }
@@ -177,7 +181,15 @@ actor MediaCache {
         if !force {
             try? removeEntry(file)
         }
-        let task = Task { try await self.download(url, file: file, metadata: metadata) }
+        let task = Task {
+            do { return try await self.download(url, file: file, metadata: metadata) }
+            catch {
+                let failure = error as NSError
+                let reason = (error as? MediaDownloadError)?.localizedDescription ?? "\(failure.domain) (\(failure.code))"
+                Self.logger.debug("Media download failed on \(url.host ?? "", privacy: .private): \(reason, privacy: .public)")
+                throw error
+            }
+        }
         pending[url] = task
         defer { pending[url] = nil }
         return try await task.value
@@ -254,7 +266,7 @@ actor MediaCache {
     }
 
     private func persist(_ data: Data, mime: String, original: Entry, file: URL) -> Entry {
-        guard data.count <= 80 * 1024 * 1024, data.count + original.size + 4096 <= limit else { return original }
+        guard data.count <= Self.maximumMediaBytes, data.count + original.size + 4096 <= limit else { return original }
         do {
             let rendition = Entry(file: file, mime: mime, size: data.count)
             try writeManaged(data, to: file)
@@ -315,14 +327,23 @@ actor MediaCache {
 
     private func download(_ url: URL, file: URL, metadata: URL) async throws -> Entry {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (temporary, response) = try await session.download(for: request, delegate: MediaDownloadLimit())
+        let maximumBytes = min(Self.maximumMediaBytes, limit - 4096)
+        guard maximumBytes > 0 else { throw URLError(.dataLengthExceedsMaximum) }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.requestTimeout)
+        let delegate = MediaDownloadLimit(bytes: maximumBytes)
+        let (temporary, response): (URL, URLResponse)
+        do { (temporary, response) = try await session.download(for: request, delegate: delegate) }
+        catch {
+            if delegate.exceeded { throw URLError(.dataLengthExceedsMaximum) }
+            throw error
+        }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let mime = response.mimeType, mime.hasPrefix("image/") || mime.hasPrefix("video/") else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else { throw MediaDownloadError.status(http.statusCode) }
         let count = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
-        guard count > 0, count <= min(80 * 1024 * 1024, limit - 4096) else { throw URLError(.dataLengthExceedsMaximum) }
+        guard count > 0 else { throw URLError(.zeroByteResource) }
+        guard count <= min(Self.maximumMediaBytes, limit - 4096) else { throw URLError(.dataLengthExceedsMaximum) }
+        let mime = try Self.mediaType(response.mimeType, file: temporary)
         if mime.hasPrefix("image/"), let existing = cachedEntry(file),
            existing.mime == mime, existing.size == count, let inode = sourceInode(file) {
             let identical = await Task.detached(priority: .utility) {
@@ -347,6 +368,18 @@ actor MediaCache {
         }
         _ = queueTrimAfterWrite()
         return entry
+    }
+
+    /// A CDN may omit Content-Type or return a generic binary type for a valid photo.
+    nonisolated static func mediaType(_ declared: String?, file: URL) throws -> String {
+        let type = declared?.lowercased()
+        if let type, type.hasPrefix("image/") || type.hasPrefix("video/") { return type }
+        guard type == nil || type == "application/octet-stream" || type == "binary/octet-stream",
+              let image = CGImageSourceCreateWithURL(file as CFURL, nil),
+              let identifier = CGImageSourceGetType(image) as String?,
+              let detected = UTType(identifier), detected.conforms(to: .image),
+              let mime = detected.preferredMIMEType else { throw MediaDownloadError.contentType(declared) }
+        return mime
     }
     static let limitKey = "readerCacheLimitMB"
     private var limit: Int {
@@ -422,13 +455,15 @@ actor MediaCache {
         })
     }
     /// Subscription refresh warms images/posters, never video data.
-    func prefetchImages(_ html: String, feed: String = "", baseURL: String, force: Bool = false) async throws {
+    func prefetchImages(_ html: String, feed: String = "", baseURL: String, force: Bool = false,
+                        shouldContinue: @Sendable () async -> Bool = { true }) async throws {
         let urls = try await Task.detached(priority: .utility) {
             try Self.imageURLs(html: html, feed: feed, baseURL: baseURL)
         }.value
         var failure: Error?
         for original in urls {
             try Task.checkCancellation()
+            guard await shouldContinue() else { return }
             do {
                 _ = try await entry(for: original, force: force)
                 try await trimAfterWrite()
@@ -606,10 +641,30 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 }
 
+private enum MediaDownloadError: LocalizedError {
+    case status(Int)
+    case contentType(String?)
+
+    var errorDescription: String? {
+        switch self {
+        case .status(let code): return "Media server returned HTTP \(code)."
+        case .contentType(let type): return "Unsupported media content type (\(type ?? "missing"))."
+        }
+    }
+}
+
 private final class MediaDownloadLimit: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let limit: Int64
+    private let rejected = OSAllocatedUnfairLock(initialState: false)
+    var exceeded: Bool { rejected.withLock { $0 } }
+
+    init(bytes: Int) { limit = Int64(bytes) }
+
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        let limit: Int64 = 80 * 1024 * 1024
-        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit { downloadTask.cancel() }
+        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit {
+            rejected.withLock { $0 = true }
+            downloadTask.cancel()
+        }
     }
 }

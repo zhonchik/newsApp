@@ -38,6 +38,13 @@ struct ReaderView: View {
                     if library.container != nil { await reader.start(library: library) }
                 }
                 .task(id: reader.selection) { await reader.loadSelected() }
+                .task(id: phase == .active, priority: .utility) {
+                    guard phase == .active else { return }
+                    while !Task.isCancelled {
+                        await reader.warmCache()
+                        do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    }
+                }
                 .task {
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(300)) } catch { return }
