@@ -6,6 +6,7 @@ import SwiftSoup
 
 /// Network, parsing, and cache writes are isolated from the main actor.
 actor ArticlePreparation {
+    static let shared = ArticlePreparation()
     private var running: [String: (id: UUID, task: Task<CachedArticle, Error>)] = [:]
     private let cacheOverride: MediaCache?
     private let service: FeedService
@@ -17,12 +18,14 @@ actor ArticlePreparation {
     }
 
     func prepare(_ link: ArticleLink, force: Bool = false) async throws -> CachedArticle {
-        if let running = running[link.key] {
+        while let running = running[link.key] {
             let task = running.task
             if !force { return try await task.value }
             _ = try? await task.value
+            try Task.checkCancellation()
+            if self.running[link.key]?.id == running.id { self.running[link.key] = nil }
         }
-        if !force, let cached = await cache.article(link.key), cached.revision >= ContentRules.revision { return cached }
+        try Task.checkCancellation()
         let task = Task { try await self.fetch(link, force: force) }
         let id = UUID()
         running[link.key] = (id, task)
@@ -31,6 +34,7 @@ actor ArticlePreparation {
     }
     private func fetch(_ link: ArticleLink, force: Bool) async throws -> CachedArticle {
         let cached = await cache.article(link.key)
+        if !force, let cached, cached.revision >= ContentRules.revision { return cached }
         do {
             let (title, html) = try await service.articleContent(url: link.url)
             guard !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw URLError(.cannotParseResponse) }
