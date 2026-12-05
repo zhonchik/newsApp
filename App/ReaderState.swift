@@ -3,19 +3,14 @@ import SwiftData
 import os
 
 @MainActor final class ReaderState: ObservableObject {
-    @Published private var queue = LibrarySnapshot(articles: [], subscriptions: [], savedKey: "")
-    var articles: [ArticleLink] { queue.articles }
-    var subscriptions: [SubscriptionInfo] { queue.subscriptions }
+    let feeds = ReaderFeedState()
+    private var queue: LibrarySnapshot { feeds.snapshot }
     @Published var selection = ""
-    @Published var document: ReaderDocument?
+    @Published var document: ReaderDocument? {
+        didSet { feeds.updateFilter(for: document) }
+    }
     @Published var starting = true
-    @Published private(set) var queueLoaded = false
     @Published var pageVisible = false
-    @Published var updating = false
-    @Published var reloadingArticle = false
-    var isUpdating: Bool { updating || reloadingArticle }
-    @Published var updateFailed = false
-    @Published var updateMessage = ""
     @Published var articleError: String?
     @Published var startupError: String?
     @Published var renderVersion = 0
@@ -30,10 +25,7 @@ import os
     private var maintenance: Task<Void, Never>?
     private var cacheWarmup: Task<Void, Never>?
     private var loadRequest: UUID?
-    var current: ArticleLink? { queue.indexByKey[selection].map { articles[$0] } }
-    var unreadCount: Int { queue.unreadCount }
-
-    var firstUnread: String? { queue.firstUnread }
+    var current: ArticleLink? { queue.indexByKey[selection].map { queue.articles[$0] } }
 
     // Navigation publishes document changes; offset bookkeeping must not invalidate views.
     private(set) var history = ReaderHistory()
@@ -42,6 +34,7 @@ import os
     private var linkTask: Task<Void, Never>?
     private var historySave: Task<Void, Never>?
     private var historySaveDeadline: ContinuousClock.Instant?
+    private var scrollIdleAfter: ContinuousClock.Instant = .now
     private let historyWriter = ReaderHistoryWriter()
     private var historyRevision: UInt64 = 0
     private var historyRestored = false
@@ -81,14 +74,15 @@ import os
             }
             do { try await writer.save(snapshot, revision: revision) }
             catch {
-                updateFailed = true
-                updateMessage = "Could not save reading position: " + error.localizedDescription
+                feeds.failed = true
+                feeds.message = "Could not save reading position: " + error.localizedDescription
             }
         }
     }
 
     func recordScroll(key: String, offset: Double, flush: Bool) {
         let changed = history.scroll(key: key, offset: offset)
+        if changed, document?.key == key { scrollIdleAfter = .now.advanced(by: .milliseconds(300)) }
         if flush {
             if changed || historySave != nil { saveHistory() }
             return
@@ -174,7 +168,7 @@ import os
         } catch {
             startupError = error.localizedDescription
             starting = false
-            if articles.isEmpty { worker = nil }
+            if queue.articles.isEmpty { worker = nil }
         }
     }
     func pageDidDisplay(_ key: String) {
@@ -210,8 +204,7 @@ import os
         os_signpost(.begin, log: LaunchMetrics.log, name: "Queue snapshot", signpostID: interval)
         defer { os_signpost(.end, log: LaunchMetrics.log, name: "Queue snapshot", signpostID: interval) }
         let snapshot = try await worker.snapshot(previousIndices: previousIndices)
-        queue = snapshot
-        queueLoaded = true
+        feeds.publish(snapshot, displaying: document)
         // A temporarily empty/incomplete store (for example during cloud restoration)
         // must not discard the only saved copy of the active reading session.
         let restored = history.restoredSelection(selection, snapshot: snapshot)
@@ -250,7 +243,7 @@ import os
             try await worker.markOpened(key)
             try await reloadSnapshot()
             await refreshStaleArticle(link)
-            if backgroundStarted, selection == articles.last?.key { await refresh() }
+            if backgroundStarted, selection == queue.articles.last?.key { await refresh() }
         } catch is CancellationError { }
         catch { if !Task.isCancelled && loadRequest == request && selection == key { pageFailed(error.localizedDescription) } }
     }
@@ -272,25 +265,61 @@ import os
         }
         home()
         guard let index = queue.indexByKey[selection] else {
-            if offset > 0, let key = firstUnread ?? articles.first?.key { selection = key }
+            if offset > 0, let key = queue.firstUnread ?? queue.articles.first?.key { selection = key }
             else if offset > 0 { Task { await refresh() } }
             return
         }
-        guard articles.indices.contains(index + offset) else {
+        guard queue.articles.indices.contains(index + offset) else {
             if offset > 0 { Task { await refresh() } }
             return
         }
-        selection = articles[index + offset].key
+        selection = queue.articles[index + offset].key
     }
     func refresh(force: Bool = false) async {
-        guard let worker, !starting, backgroundStarted, !updating, force || Date().timeIntervalSince(lastRefresh) >= 60 else { return }
-        updating = true; updateFailed = false; lastRefresh = Date(); updateMessage = "Updating subscriptions"
-        defer { updating = false }
+        guard let worker, !starting, backgroundStarted, !feeds.updating, force || Date().timeIntervalSince(lastRefresh) >= 60 else { return }
+        feeds.updating = true
+        feeds.failed = false
+        lastRefresh = Date()
+        feeds.message = "Updating subscriptions"
+        defer { feeds.updating = false }
         var outcome = RefreshOutcome()
-        var toCache: [ArticleLink] = []
         do { try await reloadSnapshot() } catch { outcome.errors.append(error.localizedDescription) }
         let previous = queue.indexByKey
+        let batch = await Self.importFeeds(queue.subscriptions, service: service, worker: worker)
+        outcome.errors.append(contentsOf: batch.errors)
+        if batch.needsSnapshot {
+            do {
+                try await worker.orderNewImports(after: previous)
+                outcome.newArticles = try await reloadSnapshot(previousIndices: previous)
+            } catch { outcome.errors.append(error.localizedDescription) }
+        }
+        guard !Task.isCancelled else { return }
+        feeds.failed = outcome.failed
+        feeds.message = outcome.message
+        // Optional media failures do not turn a successful feed update red.
+        guard !batch.toCache.isEmpty else { return }
+        let previousWarmup = cacheWarmup
+        let preparation = preparation
+        let linksToCache = batch.toCache
+        cacheWarmup = Task.detached(priority: .utility) { [weak self] in
+            await previousWarmup?.value
+            for link in linksToCache {
+                guard !Task.isCancelled else { return }
+                do {
+                    // Only optional warmup waits for a pause in scrolling.
+                    try await self?.waitForScrollIdle()
+                    let content = try await preparation.prepare(link)
+                    try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url)
+                } catch { /* Missing media is retried when selected or refreshed. */ }
+            }
+        }
+    }
+
+    private nonisolated static func importFeeds(_ subscriptions: [SubscriptionInfo], service: FeedService, worker: LibraryWorker) async
+        -> (needsSnapshot: Bool, errors: [String], toCache: [ArticleLink]) {
         var needsSnapshot = false
+        var errors: [String] = []
+        var toCache: [ArticleLink] = []
         for subscription in subscriptions {
             do {
                 try Task.checkCancellation()
@@ -305,50 +334,33 @@ import os
                 }
                 toCache.append(contentsOf: links)
             } catch is CancellationError { break }
-            catch { outcome.errors.append("\(subscription.name): \(error.localizedDescription)") }
+            catch { errors.append("\(subscription.name): \(error.localizedDescription)") }
         }
-        if needsSnapshot {
-            do {
-                try await worker.orderNewImports(after: Set(previous.keys))
-                outcome.newArticles = try await reloadSnapshot(previousIndices: previous)
-            }
-            catch { outcome.errors.append(error.localizedDescription) }
+        return (needsSnapshot, errors, toCache)
+    }
+
+    private func waitForScrollIdle() async throws {
+        while scrollIdleAfter > .now {
+            try await Task.sleep(until: scrollIdleAfter, clock: .continuous)
         }
-        guard !Task.isCancelled else { return }
-        updateFailed = outcome.failed; updateMessage = outcome.message
-        // Optional media failures do not turn a successful feed update red.
-        // Cache work is lower priority and never gates initial article display.
-        guard !toCache.isEmpty else { return }
-        let previousWarmup = cacheWarmup
-        let preparation = preparation
-        let linksToCache = toCache
-        cacheWarmup = Task.detached(priority: .utility) {
-            await previousWarmup?.value
-            for link in linksToCache {
-                guard !Task.isCancelled else { return }
-                do {
-                    let content = try await preparation.prepare(link)
-                    try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url)
-                } catch { /* Missing media is retried when selected or refreshed. */ }
-            }
-        }
+        try Task.checkCancellation()
     }
     func reloadArticle() async {
         if history.canGoHome, let displayed = document, let url = URL(string: displayed.url) {
-            guard !reloadingArticle else { return }
-            reloadingArticle = true
-            defer { reloadingArticle = false }
+            guard !feeds.reloadingArticle else { return }
+            feeds.reloadingArticle = true
+            defer { feeds.reloadingArticle = false }
             do {
                 let result = try await service.articleContent(url: url.absoluteString)
                 guard document?.key == displayed.key, !Task.isCancelled else { return }
                 let refreshed = displayed.replacingContent(title: result.title, html: result.html)
                 history.update(refreshed); document = refreshed; renderVersion += 1; saveHistory()
-            } catch { updateFailed = true; updateMessage = error.localizedDescription }
+            } catch { feeds.failed = true; feeds.message = error.localizedDescription }
             return
         }
-        guard let link = current, !reloadingArticle else { return }
-        reloadingArticle = true
-        defer { reloadingArticle = false }
+        guard let link = current, !feeds.reloadingArticle else { return }
+        feeds.reloadingArticle = true
+        defer { feeds.reloadingArticle = false }
         let key = link.key
         articleError = nil
         do {
@@ -357,16 +369,16 @@ import os
             document = ReaderDocument(link, content: content)
             history.update(document!); saveHistory()
             renderVersion += 1
-            updateFailed = false
-            updateMessage = "Article updated"
+            feeds.failed = false
+            feeds.message = "Article updated"
             do { try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url) }
             catch {
                 if selection == key, !Task.isCancelled {
-                    updateMessage = "Article updated · some images are unavailable"
+                    feeds.message = "Article updated · some images are unavailable"
                 }
             }
         } catch {
-            updateFailed = true; updateMessage = error.localizedDescription
+            feeds.failed = true; feeds.message = error.localizedDescription
             // Keep the cached page usable when a forced reload fails.
             if document?.key != key { articleError = error.localizedDescription }
         }

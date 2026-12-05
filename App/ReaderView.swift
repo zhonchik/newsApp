@@ -61,10 +61,8 @@ struct ReaderView: View {
     }
     @ViewBuilder private var content: some View {
         let document = visibleDocument
-        let link = reader.current
-        let hiddenText = link?.key == document?.key ? link?.hiddenText : nil
         if document != nil || (reader.starting && library.error == nil && reader.startupError == nil) {
-            HybridArticleReader(launchPage: reader.starting && reader.document == nil ? library.launchPage : nil, article: document, hiddenText: hiddenText ?? document?.hiddenText ?? "", renderVersion: reader.renderVersion, onDisplay: { renderer in
+            HybridArticleReader(launchPage: reader.starting && reader.document == nil ? library.launchPage : nil, article: document, hiddenText: reader.feeds.displayedHiddenText ?? document?.hiddenText ?? "", renderVersion: reader.renderVersion, onDisplay: { renderer in
                 guard let document else { return }
                 if !reader.pageVisible {
                     LaunchMetrics.mark("First \(renderer) article layout confirmed", finished: true)
@@ -82,7 +80,7 @@ struct ReaderView: View {
                 .accessibilityAction(named: "Next article") { reader.move(1) }
                 .accessibilityAction(named: "Previous article") { reader.move(-1) }
                 .overlay {
-                    if let error = reader.articleError ?? library.error ?? (reader.articles.isEmpty ? reader.startupError : nil) {
+                    if let error = reader.articleError ?? library.error ?? reader.startupError.flatMap({ reader.feeds.hasArticles ? nil : $0 }) {
                         VStack {
                             Text(error)
                             Button("Try again") { retryStartup() }
@@ -101,13 +99,13 @@ struct ReaderView: View {
                     else { await reader.loadSelected() }
                 } }
             }
-        } else if reader.starting || reader.current != nil {
+        } else if reader.starting || reader.feeds.hasArticles {
             Color.clear.accessibilityHidden(true)
         } else {
             ContentUnavailableView {
                 Label("A little more perspective.", systemImage: "text.page")
             } description: {
-                Text(reader.subscriptions.isEmpty ? "Add an RSS feed or public Telegram channel to start your reading queue." : "Stories update automatically. Paused subscriptions keep new stories queued until you resume.")
+                Text(reader.feeds.hasSubscriptions ? "Stories update automatically. Paused subscriptions keep new stories queued until you resume." : "Add an RSS feed or public Telegram channel to start your reading queue.")
             } actions: { Button("Manage subscriptions") { showSettings = true }.buttonStyle(.borderedProminent) }
         }
     }
@@ -120,13 +118,10 @@ struct ReaderView: View {
             if reader.openingLink { ProgressView().accessibilityLabel("Opening linked article") }
         }
         ToolbarItem(placement: .principal) {
-            UnreadCountLabel(count: reader.unreadCount, loaded: reader.queueLoaded, updating: reader.isUpdating, failed: reader.updateFailed, message: reader.updateMessage)
+            UnreadCountLabel(feeds: reader.feeds)
         }
         ToolbarItem {
-            Button {
-                if let key = reader.firstUnread { reader.selection = key }
-            } label: { Label("Go to first unread", systemImage: "forward.end.fill") }
-            .disabled(reader.unreadCount == 0)
+            FirstUnreadButton(feeds: reader.feeds, select: { reader.selection = $0 })
         }
         ToolbarItem {
             Button { showSettings = true } label: { Label("Settings", systemImage: "slider.horizontal.3") }
@@ -135,29 +130,38 @@ struct ReaderView: View {
     }
 }
 
+private struct FirstUnreadButton: View {
+    let feeds: ReaderFeedState
+    let select: (String) -> Void
+
+    var body: some View {
+        Button {
+            if let key = feeds.snapshot.firstUnread { select(key) }
+        } label: { Label("Go to first unread", systemImage: "forward.end.fill") }
+        .disabled(feeds.unreadCount == 0)
+    }
+}
+
 private struct UnreadCountLabel: View {
-    let count: Int
-    let loaded: Bool
-    let updating: Bool
-    let failed: Bool
-    let message: String
+    let feeds: ReaderFeedState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dimCount = false
 
     var body: some View {
-        Text(loaded ? "\(count) unread" : "Loading articles…")
+        let updating = feeds.isUpdating
+        Text(feeds.loaded ? "\(feeds.unreadCount) unread" : "Loading articles…")
             .font(.caption.monospacedDigit())
-            .foregroundStyle(failed ? Color(red: 0.78, green: 0.40, blue: 0.40) : Color.secondary)
+            .foregroundStyle(feeds.failed ? Color(red: 0.78, green: 0.40, blue: 0.40) : Color.secondary)
             .opacity(dimCount ? 0.35 : 1)
-            .accessibilityValue(updating ? "Updating" : message)
-            .help(message)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: dimCount)
+            .accessibilityValue(updating ? "Updating" : feeds.message)
+            .help(feeds.message)
             .task(id: [updating, reduceMotion]) {
                 guard updating, !reduceMotion else { dimCount = false; return }
                 while !Task.isCancelled {
-                    withAnimation(.easeInOut(duration: 0.8)) { dimCount.toggle() }
-                    do { try await Task.sleep(for: .milliseconds(800)) } catch { break }
+                    dimCount.toggle()
+                    do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
                 }
-                dimCount = false
             }
     }
 }

@@ -2,6 +2,7 @@
 import ReaderContent
 #endif
 import Foundation
+import Observation
 import SwiftData
 
 @Model final class Subscription {
@@ -112,6 +113,45 @@ struct LibrarySnapshot: Sendable {
         return articles.first?.key ?? ""
     }
 }
+
+/// UI dependencies for feed updates. Queue lookups themselves are used for navigation.
+@MainActor @Observable final class ReaderFeedState {
+    @ObservationIgnored private(set) var snapshot = LibrarySnapshot(articles: [], subscriptions: [], savedKey: "")
+    @ObservationIgnored private var displayedKey: String?
+    private(set) var loaded = false
+    private(set) var hasArticles = false
+    private(set) var hasSubscriptions = false
+    private(set) var unreadCount = 0
+    private(set) var displayedHiddenText: String?
+    var updating = false
+    var reloadingArticle = false
+    var failed = false
+    var message = ""
+    var isUpdating: Bool { updating || reloadingArticle }
+
+    func publish(_ snapshot: LibrarySnapshot, displaying document: ReaderDocument?) {
+        self.snapshot = snapshot
+        if !loaded { loaded = true }
+        let hasArticles = !snapshot.articles.isEmpty
+        if self.hasArticles != hasArticles { self.hasArticles = hasArticles }
+        let hasSubscriptions = !snapshot.subscriptions.isEmpty
+        if self.hasSubscriptions != hasSubscriptions { self.hasSubscriptions = hasSubscriptions }
+        if unreadCount != snapshot.unreadCount { unreadCount = snapshot.unreadCount }
+        updateFilter(for: document)
+    }
+
+    func updateFilter(for document: ReaderDocument?) {
+        let hiddenText = document.map { document in
+            if let index = snapshot.indexByKey[document.key] { return snapshot.articles[index].hiddenText }
+            // A partially synced snapshot can temporarily omit the page still being read.
+            if displayedKey == document.key, let displayedHiddenText { return displayedHiddenText }
+            return document.hiddenText
+        }
+        displayedKey = document?.key
+        if displayedHiddenText != hiddenText { displayedHiddenText = hiddenText }
+    }
+}
+
 extension CachedArticle {
     func isReadable(at url: String) -> Bool { revision > 0 || ContentRules.isTelegram(url) }
 }

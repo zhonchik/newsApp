@@ -36,7 +36,7 @@ final class LibraryCacheTests: XCTestCase {
         }
         try context.save()
         let worker = await Task.detached { LibraryWorker(modelContainer: container) }.value
-        try await worker.orderNewImports(after: [])
+        try await worker.orderNewImports(after: [:])
         let snapshot = try await worker.snapshot()
         XCTAssertEqual(snapshot.articles.map(\.title), ["Story 2", "Story 1", "Story 0"])
         XCTAssertEqual(snapshot.unreadCount, 3)
@@ -55,7 +55,7 @@ final class LibraryCacheTests: XCTestCase {
             article.queuePosition = index + 4; context.insert(article)
         }
         try context.save()
-        try await worker.orderNewImports(after: Set(snapshot.articles.map(\.key)))
+        try await worker.orderNewImports(after: snapshot.indexByKey)
         let final = try await worker.snapshot()
         XCTAssertEqual(final.articles.map(\.title), ["Story 2", "Story 1", "Story 0", "Later 1", "Later 2", "Later 0"])
         XCTAssertEqual(final.unreadCount, 5)
