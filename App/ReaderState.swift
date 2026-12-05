@@ -15,7 +15,7 @@ import os
     @Published var startupError: String?
     @Published var renderVersion = 0
     private var worker: LibraryWorker?
-    private let preparation = ArticlePreparation()
+    private let preparation = ArticlePreparation.shared
     private let service = FeedService()
     private var lastRefresh = Date.distantPast
     private var opening = false
@@ -23,7 +23,6 @@ import os
     private var displayedKey: String?
     private var backgroundStarted = false
     private var maintenance: Task<Void, Never>?
-    private var cacheWarmup: Task<Void, Never>?
     private var loadRequest: UUID?
     var current: ArticleLink? { queue.indexByKey[selection].map { queue.articles[$0] } }
 
@@ -162,6 +161,9 @@ import os
             try await reloadSnapshot()
             LaunchMetrics.mark("Queue available")
             starting = false
+            if let current, history.root?.key == current.key {
+                Task(priority: .utility) { await ArticleCacheWarmup.shared.opened(current.key) }
+            }
             if let current, document?.key == current.key { try? await MediaCache.shared.remember(current) }
             beginBackgroundWork()
             if let current { await refreshStaleArticle(current) }
@@ -194,6 +196,7 @@ import os
                 try await worker.migrateContent()
             } catch { self?.startupError = error.localizedDescription }
             try? await self?.reloadSnapshot()
+            if let unread = try? await worker.unreadLinks() { await ArticleCacheWarmup.shared.discoverUnread(unread) }
             await self?.refresh(force: true)
         }
     }
@@ -238,6 +241,7 @@ import os
             guard !Task.isCancelled, selection == key, loadRequest == request else { return }
             document = ReaderDocument(link, content: content)
             history.select(document!); saveHistory()
+            Task(priority: .utility) { await ArticleCacheWarmup.shared.opened(key) }
             try? await MediaCache.shared.remember(link)
             guard !Task.isCancelled, selection == key, loadRequest == request else { return }
             try await worker.markOpened(key)
@@ -296,30 +300,18 @@ import os
         guard !Task.isCancelled else { return }
         feeds.failed = outcome.failed
         feeds.message = outcome.message
-        // Optional media failures do not turn a successful feed update red.
-        guard !batch.toCache.isEmpty else { return }
-        let previousWarmup = cacheWarmup
-        let preparation = preparation
-        let linksToCache = batch.toCache
-        cacheWarmup = Task.detached(priority: .utility) { [weak self] in
-            await previousWarmup?.value
-            for link in linksToCache {
-                guard !Task.isCancelled else { return }
-                do {
-                    // Only optional warmup waits for a pause in scrolling.
-                    try await self?.waitForScrollIdle()
-                    let content = try await preparation.prepare(link)
-                    try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url)
-                } catch { /* Missing media is retried when selected or refreshed. */ }
-            }
+        // Include unread stories synced into the library since startup.
+        let links = queue.articles
+        Task(priority: .utility) { [weak self] in
+            await ArticleCacheWarmup.shared.discoverUnread(links)
+            await self?.warmCache()
         }
     }
 
     private nonisolated static func importFeeds(_ subscriptions: [SubscriptionInfo], service: FeedService, worker: LibraryWorker) async
-        -> (needsSnapshot: Bool, errors: [String], toCache: [ArticleLink]) {
+        -> (needsSnapshot: Bool, errors: [String]) {
         var needsSnapshot = false
         var errors: [String] = []
-        var toCache: [ArticleLink] = []
         for subscription in subscriptions {
             do {
                 try Task.checkCancellation()
@@ -332,11 +324,19 @@ import os
                     defer { os_signpost(.end, log: LaunchMetrics.log, name: "Feed import", signpostID: interval) }
                     links = try await worker.importItems(items, subscriptionID: subscription.id)
                 }
-                toCache.append(contentsOf: links)
+                await ArticleCacheWarmup.shared.enqueue(links)
             } catch is CancellationError { break }
             catch { errors.append("\(subscription.name): \(error.localizedDescription)") }
         }
-        return (needsSnapshot, errors, toCache)
+        return (needsSnapshot, errors)
+    }
+
+    func warmCache() async {
+        guard backgroundStarted else { return }
+        await ArticleCacheWarmup.shared.runDue(waitForIdle: { [weak self] in
+            guard let self else { throw CancellationError() }
+            try await self.waitForScrollIdle()
+        })
     }
 
     private func waitForScrollIdle() async throws {

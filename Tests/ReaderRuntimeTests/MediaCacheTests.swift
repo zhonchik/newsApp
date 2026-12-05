@@ -6,6 +6,19 @@ import UniformTypeIdentifiers
 @testable import ReaderRuntime
 
 final class MediaCacheTests: XCTestCase {
+    func testGenericContentTypeAcceptsImageBytesAndRejectsHTMLErrorPages() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgaPj/HwAEggJ/59habAAAAABJRU5ErkJggg=="))
+        try png.write(to: file)
+        XCTAssertEqual(try MediaCache.mediaType("application/octet-stream", file: file), "image/png")
+        XCTAssertEqual(try MediaCache.mediaType(nil, file: file), "image/png")
+
+        try Data("<html><body>Request blocked</body></html>".utf8).write(to: file)
+        XCTAssertThrowsError(try MediaCache.mediaType("application/octet-stream", file: file))
+        XCTAssertThrowsError(try MediaCache.mediaType("text/html", file: file))
+    }
+
     func testWidthSpecificImagesPersistAlongsideTheOriginal() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

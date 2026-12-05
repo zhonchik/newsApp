@@ -147,6 +147,11 @@ import SwiftData
         }
     }
 
+    func unreadLinks() throws -> [ArticleLink] {
+        let descriptor = FetchDescriptor<Article>(predicate: #Predicate { !$0.read })
+        return try freshContext().fetch(descriptor).map { ArticleLink($0, hiddenText: "") }
+    }
+
     func importItems(_ items: [RemoteArticle], subscriptionID: UUID, cache: MediaCache = .shared) async throws -> [ArticleLink] {
         let context = freshContext()
         let active = try context.fetch(FetchDescriptor<Subscription>())
