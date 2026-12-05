@@ -85,22 +85,25 @@ final class NativeLayoutTests: XCTestCase {
 
     func testNativeArticleUsesTheSystemFontAtTheRequestedWeight() throws {
         let weightAxis = NSNumber(value: 0x77676874)
-        for size: CGFloat in [10, 13, 15] {
+        // Variable instances can add the chosen axes to the system face's name.
+        func faceName(_ font: CTFont) -> Substring {
+            (CTFontCopyPostScriptName(font) as String).prefix { $0 != "_" }
+        }
+        for size: CGFloat in [10, 13, 15, 19.55] {
             let expected = NSFont.systemFont(ofSize: size) as CTFont
-            let family = CTFontCopyFamilyName(expected) as String
+            let systemFace = faceName(expected)
             for weight in [ReaderAppearance.regularWeight, ReaderAppearance.darkWeight] {
                 let font = ReaderAppearance.regularTypeface(size: size, weight: weight)
-                XCTAssertEqual(CTFontCopyFamilyName(font) as String, family)
-                XCTAssertEqual(CTFontGetSize(font), size)
+                XCTAssertEqual(faceName(font), systemFace)
+                XCTAssertEqual(CTFontGetSize(font), size, accuracy: 0.01)
                 let variations = CTFontCopyVariation(font) as NSDictionary?
-                if weight == ReaderAppearance.darkWeight {
-                    XCTAssertEqual((variations?[weightAxis] as? NSNumber)?.intValue, weight)
-                }
+                let actualWeight = (variations?[weightAxis] as? NSNumber)?.intValue ?? 400
+                XCTAssertEqual(actualWeight, weight)
                 for item in CTLineGetGlyphRuns(fontSampleLine(font)) as NSArray {
                     let run = item as! CTRun
                     let attributes = CTRunGetAttributes(run) as NSDictionary
                     let renderedFont = try XCTUnwrap(attributes[kCTFontAttributeName]) as! CTFont
-                    XCTAssertEqual(CTFontCopyFamilyName(renderedFont) as String, family)
+                    XCTAssertEqual(faceName(renderedFont), systemFace)
                 }
             }
         }
