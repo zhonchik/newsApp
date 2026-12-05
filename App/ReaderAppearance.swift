@@ -27,7 +27,6 @@ struct ReaderPalette: Sendable, Equatable {
 
 enum ReaderAppearance {
     static let articleFontDesign: Font.Design = .serif
-    private static let fallbackSerif = "Georgia"
     static let bodyScale = 1.15
     static let lineHeight = 1.7
     static let darkWeight = 350
@@ -38,26 +37,11 @@ enum ReaderAppearance {
         dark && !increasedContrast ? darkWeight : regularWeight
     }
 
-    static func regularTypeface(size: CGFloat, weight: Int) -> CTFont {
-        if let serif = systemSerif(size: size) {
-            // Apply the weight to New York itself. Resolving the weight on the
-            // sans-serif font first can lose the weight or the family on conversion.
-            let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(serif), weightAxis, CGFloat(weight))
-            return CTFontCreateCopyWithAttributes(serif, size, nil, descriptor)
-        }
-        #if os(iOS)
-        let lightWeight = UIFont.Weight.light.rawValue
-        #else
-        let lightWeight = NSFont.Weight.light.rawValue
-        #endif
-        // Ask Core Text for the closest available weight in the same serif fallback used on the web.
-        let platformWeight = lightWeight * CGFloat(regularWeight - weight) / 100
-        let attributes: [String: Any] = [
-            kCTFontFamilyNameAttribute as String: fallbackSerif,
-            kCTFontTraitsAttribute as String: [kCTFontWeightTrait as String: platformWeight]
-        ]
-        let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
-        return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    static func regularTypeface(size: CGFloat, weight: Int) -> CTFont? {
+        guard let serif = systemSerif(size: size) else { return nil }
+        // Select the system serif before applying the weight variation.
+        let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(serif), weightAxis, CGFloat(weight))
+        return CTFontCreateCopyWithAttributes(serif, size, nil, descriptor)
     }
 
     private static func systemSerif(size: CGFloat) -> CTFont? {
@@ -72,7 +56,7 @@ enum ReaderAppearance {
 
     static func stylesheet(_ palette: ReaderPalette) -> String {
         """
-        :root { color-scheme: light dark; font: -apple-system-body; font-family:ui-serif, \(fallbackSerif), serif; }
+        :root { color-scheme: light dark; font: -apple-system-body; font-family:ui-serif; }
         body { font-weight:\(regularWeight); color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
         @media (prefers-color-scheme: dark) {
             body { font-weight:\(darkWeight); color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); }

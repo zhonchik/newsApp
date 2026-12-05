@@ -40,12 +40,17 @@ struct NativeArticleView: View {
 
     private var typography: (body: Font, caption: Font, regular: Font, lineSpacing: CGFloat) {
         let baseSize = bodySize
+        let captionSize = self.captionSize
         let size = baseSize * ReaderAppearance.bodyScale
         let weight = ReaderAppearance.bodyWeight(dark: scheme == .dark, increasedContrast: contrast == .increased)
         let typeface = ReaderAppearance.regularTypeface(size: size, weight: weight)
-        let naturalHeight = CTFontGetAscent(typeface) + CTFontGetDescent(typeface) + CTFontGetLeading(typeface)
-        return (Font(typeface), Font(ReaderAppearance.regularTypeface(size: captionSize, weight: weight)),
-                Font(ReaderAppearance.regularTypeface(size: baseSize, weight: weight)),
+        let naturalHeight = typeface.map { CTFontGetAscent($0) + CTFontGetDescent($0) + CTFontGetLeading($0) } ?? size
+        func serifFont(_ size: CGFloat, typeface: CTFont?) -> Font {
+            typeface.map { Font($0) } ?? .system(size: size, design: ReaderAppearance.articleFontDesign)
+        }
+        return (serifFont(size, typeface: typeface),
+                serifFont(captionSize, typeface: ReaderAppearance.regularTypeface(size: captionSize, weight: weight)),
+                serifFont(baseSize, typeface: ReaderAppearance.regularTypeface(size: baseSize, weight: weight)),
                 max(0, size * ReaderAppearance.lineHeight - naturalHeight))
     }
 
