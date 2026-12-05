@@ -32,35 +32,42 @@ enum ReaderAppearance {
     static let lineHeight = 1.7
     static let darkWeight = 350
     static let regularWeight = 400
+    private static let weightAxis = NSNumber(value: 0x77676874) // OpenType 'wght'
 
     static func bodyWeight(dark: Bool, increasedContrast: Bool) -> Int {
         dark && !increasedContrast ? darkWeight : regularWeight
     }
 
     static func regularTypeface(size: CGFloat, weight: Int) -> CTFont {
-        #if os(iOS)
-        typealias PlatformFont = UIFont
-        #else
-        typealias PlatformFont = NSFont
-        #endif
-        // CSS 350 lies halfway between Apple's light (300) and regular (400).
-        let fraction = CGFloat(regularWeight - weight) / 100
-        let platformWeight = PlatformFont.Weight.light.rawValue * fraction
-        let systemFont = PlatformFont.systemFont(ofSize: size, weight: .init(rawValue: platformWeight))
-        if let descriptor = systemFont.fontDescriptor.withDesign(.serif) {
-            #if os(iOS)
-            return UIFont(descriptor: descriptor, size: size) as CTFont
-            #else
-            if let font = NSFont(descriptor: descriptor, size: size) { return font as CTFont }
-            #endif
+        if let serif = systemSerif(size: size) {
+            // Apply the weight to New York itself. Resolving the weight on the
+            // sans-serif font first can lose the weight or the family on conversion.
+            let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(serif), weightAxis, CGFloat(weight))
+            return CTFontCreateCopyWithAttributes(serif, size, nil, descriptor)
         }
+        #if os(iOS)
+        let lightWeight = UIFont.Weight.light.rawValue
+        #else
+        let lightWeight = NSFont.Weight.light.rawValue
+        #endif
         // Ask Core Text for the closest available weight in the same serif fallback used on the web.
+        let platformWeight = lightWeight * CGFloat(regularWeight - weight) / 100
         let attributes: [String: Any] = [
             kCTFontFamilyNameAttribute as String: fallbackSerif,
             kCTFontTraitsAttribute as String: [kCTFontWeightTrait as String: platformWeight]
         ]
         let descriptor = CTFontDescriptorCreateWithAttributes(attributes as CFDictionary)
         return CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    }
+
+    private static func systemSerif(size: CGFloat) -> CTFont? {
+        #if os(iOS)
+        let base = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body)
+        return base.withDesign(.serif).map { UIFont(descriptor: $0, size: size) as CTFont }
+        #else
+        let base = NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body)
+        return base.withDesign(.serif).flatMap { NSFont(descriptor: $0, size: size) }.map { $0 as CTFont }
+        #endif
     }
 
     static func stylesheet(_ palette: ReaderPalette) -> String {

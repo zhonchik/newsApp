@@ -8,6 +8,13 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    private let fontSample = "Hamburgefonts Мягкий греческий Ιστορία"
+
+    private func fontSampleLine(_ font: CTFont) -> CTLine {
+        let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        return CTLineCreateWithAttributedString(NSAttributedString(string: fontSample, attributes: attributes))
+    }
+
     @MainActor func testWebArticleTypographyIsConsistentAcrossContentTypes() async throws {
         let view = WKWebView()
         let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -41,11 +48,15 @@ final class NativeLayoutTests: XCTestCase {
                                          'blockquote', 'em', 'code', 'button[popovertarget]', '[popover]'];
                         const headings = document.querySelector('h1') ? ['h1', 'h2'] : ['h2'];
                         const style = selector => getComputedStyle(document.querySelector(selector));
+                        const context = document.createElement('canvas').getContext('2d');
+                        const paragraph = style('p');
+                        context.font = paragraph.fontWeight + ' 20px ' + paragraph.fontFamily;
                         return {
                             family: [...regular, ...headings, 'strong'].map(selector => style(selector).fontFamily),
                             weight: regular.map(selector => style(selector).fontWeight),
                             bold: [...headings, 'strong'].map(selector => style(selector).fontWeight),
                             italic: style('em').fontStyle,
+                            sampleWidth: context.measureText(\(String(reflecting: fontSample))).width,
                             increasedContrast: matchMedia('(prefers-contrast: more)').matches
                         };
                     })()
@@ -55,10 +66,13 @@ final class NativeLayoutTests: XCTestCase {
                 XCTAssertTrue(try XCTUnwrap(families.first).contains("ui-serif"))
                 XCTAssertEqual(Set(families).count, 1, "Every reader element must use the selected serif family for \(url)")
                 let contrast = try XCTUnwrap(values["increasedContrast"] as? Bool)
-                let weight = String(ReaderAppearance.bodyWeight(dark: dark, increasedContrast: contrast))
-                XCTAssertEqual(Set(try XCTUnwrap(values["weight"] as? [String])), [weight], url)
+                let weight = ReaderAppearance.bodyWeight(dark: dark, increasedContrast: contrast)
+                XCTAssertEqual(Set(try XCTUnwrap(values["weight"] as? [String])), [String(weight)], url)
                 XCTAssertEqual(Set(try XCTUnwrap(values["bold"] as? [String])), ["700"])
                 XCTAssertEqual(values["italic"] as? String, "italic")
+                let nativeFont = ReaderAppearance.regularTypeface(size: 20, weight: weight)
+                let expectedWidth = CTLineGetTypographicBounds(fontSampleLine(nativeFont), nil, nil, nil)
+                XCTAssertEqual(try XCTUnwrap(values["sampleWidth"] as? Double), expectedWidth, accuracy: 0.5, url)
             }
         }
     }
@@ -70,15 +84,22 @@ final class NativeLayoutTests: XCTestCase {
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: true, increasedContrast: true), 400)
     }
 
-    func testNativeArticleTypefaceStaysSerifAtBodyAndCaptionSizes() {
+    func testNativeArticleTypefaceMatchesTheAppleSystemSerif() throws {
+        let descriptor = try XCTUnwrap(NSFontDescriptor.preferredFontDescriptor(forTextStyle: .body).withDesign(.serif))
         for size: CGFloat in [10, 13, 15] {
-            let systemFamily = NSFont.systemFont(ofSize: size).familyName
-            let light = ReaderAppearance.regularTypeface(size: size, weight: ReaderAppearance.regularWeight)
-            let dark = ReaderAppearance.regularTypeface(size: size, weight: ReaderAppearance.darkWeight)
-            XCTAssertNotEqual(CTFontCopyFamilyName(light) as String, systemFamily)
-            XCTAssertNotEqual(CTFontCopyFamilyName(dark) as String, systemFamily)
-            XCTAssertEqual(CTFontGetSize(light), size)
-            XCTAssertEqual(CTFontGetSize(dark), size)
+            let expected = try XCTUnwrap(NSFont(descriptor: descriptor, size: size)) as CTFont
+            let family = CTFontCopyFamilyName(expected) as String
+            for weight in [ReaderAppearance.regularWeight, ReaderAppearance.darkWeight] {
+                let font = ReaderAppearance.regularTypeface(size: size, weight: weight)
+                XCTAssertEqual(CTFontCopyFamilyName(font) as String, family)
+                XCTAssertEqual(CTFontGetSize(font), size)
+                for item in CTLineGetGlyphRuns(fontSampleLine(font)) as NSArray {
+                    let run = item as! CTRun
+                    let attributes = CTRunGetAttributes(run) as NSDictionary
+                    let renderedFont = try XCTUnwrap(attributes[kCTFontAttributeName]) as! CTFont
+                    XCTAssertEqual(CTFontCopyFamilyName(renderedFont) as String, family)
+                }
+            }
         }
     }
 
