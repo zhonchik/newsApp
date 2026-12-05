@@ -52,6 +52,26 @@ final class ReaderHistoryTests: XCTestCase {
         XCTAssertEqual(restored.current?.document.html, child.html)
         XCTAssertEqual(restored.entries.map(\.offset), [123, 456])
     }
+
+    func testBackgroundRestoreReadsLongLinkedSessionWrittenInExistingFormat() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let root = document("root")
+        let body = String(repeating: "<p>Saved paragraph in an offline article.</p>", count: 8_000)
+        let child = document("linked").replacingContent(title: "Linked", html: body)
+        var session = ReaderHistory()
+        session.select(root)
+        session.scroll(key: root.key, offset: 320)
+        session.push(child)
+        session.scroll(key: child.key, offset: 2_000)
+        try JSONEncoder().encode(session).write(to: file, options: .atomic)
+
+        let saved = await Task.detached { ReaderHistory.load(from: file) }.value
+        let restored = try XCTUnwrap(saved)
+        XCTAssertEqual(restored, session)
+        XCTAssertEqual(restored.current?.document.html, body)
+        XCTAssertEqual(restored.entries.map(\.offset), [320, 2_000])
+    }
     func testNewQueueSelectionDiscardsPreviousHistoryAndPositions() {
         var history = ReaderHistory()
         let root = document("root"), next = document("next")

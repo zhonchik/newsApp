@@ -9,8 +9,8 @@ struct HybridArticleReader: View {
     let onFailure: (String) -> Void
     let reload: () async -> Void
     let move: (Int) -> Void
-    var initialOffset: Double = 0
-    var onScroll: (String, Double) -> Void = { _, _ in }
+    var scrollOffset: (String) -> Double = { _ in 0 }
+    var onScroll: (String, Double, Bool) -> Void = { _, _, _ in }
     var openLink: (URL) -> Void = { _ in }
 
     @AppStorage("lightText") private var lightText = "#202020"
@@ -34,14 +34,16 @@ struct HybridArticleReader: View {
         Group {
             if let input, let page = ReaderPage.visible(for: input, launch: launchPage, prepared: prepared) {
                 let isRequestedPage = page.input == input
+                let key = page.input.article.key
+                let offset = scrollOffset(key)
                 if let native = page.nativeBody {
-                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: initialOffset, onScroll: { onScroll(page.input.article.key, $0) }, openLink: { if isRequestedPage { openLink($0) } })
-                        .id(page.input.article.key)
+                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } })
+                        .id(key)
                 } else {
                     ArticleWebView(launchPage: page, article: page.input.article, hiddenText: page.input.hiddenText,
                         renderVersion: page.input.version, onDisplay: { if isRequestedPage { onDisplay("WebKit") } },
-                        onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: initialOffset, onScroll: { onScroll(page.input.article.key, $0) }, openLink: { if isRequestedPage { openLink($0) } })
-                        .id(page.input.article.key)
+                        onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: offset, onScroll: { onScroll(key, $0, $1) }, openLink: { if isRequestedPage { openLink($0) } })
+                        .id(key)
                 }
             } else { Color.clear.accessibilityHidden(true) }
         }
@@ -51,7 +53,7 @@ struct HybridArticleReader: View {
                 prepared = launchPage
                 return
             }
-            let page = await ReaderPage.prepare(input, leadImageWidth: initialOffset == 0 ? pixelWidth : 0)
+            let page = await ReaderPage.prepare(input, leadImageWidth: scrollOffset(input.article.key) == 0 ? pixelWidth : 0)
             if !Task.isCancelled { prepared = page }
         }
     }

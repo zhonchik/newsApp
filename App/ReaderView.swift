@@ -19,6 +19,7 @@ struct ReaderView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task {
+                    await reader.restoreHistory(library: library)
                     await library.restore()
                     await library.open()
                 }
@@ -76,7 +77,7 @@ struct ReaderView: View {
                 reader.pageFailed(message)
                 Task { await library.open() }
             }, reload: { await reader.reloadArticle() }, move: reader.move,
-               initialOffset: document.map { reader.scrollOffset(for: $0.key) } ?? 0,
+               scrollOffset: reader.scrollOffset,
                onScroll: reader.recordScroll, openLink: reader.openLink)
                 .accessibilityAction(named: "Next article") { reader.move(1) }
                 .accessibilityAction(named: "Previous article") { reader.move(-1) }

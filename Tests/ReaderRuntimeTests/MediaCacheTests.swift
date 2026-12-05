@@ -47,6 +47,11 @@ final class MediaCacheTests: XCTestCase {
         XCTAssertEqual(reused.file, portrait.file)
         let untouched = try await reopened.entry(for: url)
         XCTAssertEqual(try Data(contentsOf: untouched.file), original)
+        let managedBytes = try [untouched, portrait, landscape].reduce(0) { total, entry in
+            total + entry.size + (try Data(contentsOf: entry.file.appendingPathExtension("json"))).count
+        }
+        let reconciled = try await reopened.usage()
+        XCTAssertEqual(reconciled, managedBytes)
 
         // The cache can evict the original separately from a display copy.
         try FileManager.default.removeItem(at: file)
@@ -54,6 +59,45 @@ final class MediaCacheTests: XCTestCase {
         let offline = try await reopened.displayImage(for: url, pixelWidth: 640)
         XCTAssertEqual(offline.file, landscape.file)
         XCTAssertEqual(offline.mime, "image/jpeg")
+    }
+
+    func testChangedOriginalInvalidatesItsOfflineRenditionsWithoutRemovingOtherPhotos() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photo = try XCTUnwrap(URL(string: "https://example.org/changed.jpg"))
+        let otherPhoto = try XCTUnwrap(URL(string: "https://example.org/other.jpg"))
+        func savedCopy(for url: URL, width: Int) throws -> URL {
+            let name = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+            let file = directory.appendingPathComponent("\(name)-w\(width)")
+            try Data([1, 2, 3]).write(to: file)
+            let entry = MediaCache.Entry(file: file, mime: "image/jpeg", size: 3)
+            try JSONEncoder().encode(entry).write(to: file.appendingPathExtension("json"))
+            return file
+        }
+        let small = try savedCopy(for: photo, width: 128)
+        let large = try savedCopy(for: photo, width: 4096)
+        let other = try savedCopy(for: otherPhoto, width: 128)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ReplacementPhotoProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let cache = MediaCache(directory: directory, session: session)
+        let original = try await cache.entry(for: photo, force: true)
+        XCTAssertEqual(try Data(contentsOf: original.file), ReplacementPhotoProtocol.body)
+        for file in [small, large] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: file.appendingPathExtension("json").path))
+        }
+        let offline = try await cache.displayImage(for: otherPhoto, pixelWidth: 128)
+        XCTAssertEqual(offline.file, other)
+
+        let unchangedCopy = try savedCopy(for: photo, width: 128)
+        _ = try await cache.entry(for: photo, force: true)
+        let retained = try await cache.displayImage(for: photo, pixelWidth: 128)
+        XCTAssertEqual(retained.file, unchangedCopy)
+        _ = try await cache.usage()
     }
 
     func testTransparentWebPUsesAPNGDisplayCopy() async throws {
@@ -196,5 +240,21 @@ private final class UnexpectedVideoProtocol: OfflineProtocol {
     override func startLoading() {
         XCTFail("Opening an article must not start a video download")
         super.startLoading()
+    }
+}
+
+private final class ReplacementPhotoProtocol: OfflineProtocol {
+    static let body = Data([4, 5, 6, 7])
+
+    override func startLoading() {
+        guard let url = request.url, url.path == "/changed.jpg",
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                             headerFields: ["Content-Type": "image/jpeg", "Content-Length": "4"]) else {
+            super.startLoading()
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

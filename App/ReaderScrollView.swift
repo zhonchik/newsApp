@@ -23,19 +23,24 @@ typealias ScrollProbeView = NSView
         init(_ owner: ReaderScrollView) {
             target = owner.initialOffset > 0 ? owner.initialOffset : nil
             onScroll = owner.onScroll
-            #if os(macOS)
-            observer = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.liveScroll = true }
-            }
-            #endif
         }
         func attach(_ probe: ScrollProbeView) {
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self, weak probe] _ in
-                Task { @MainActor in
+            #if os(macOS)
+            observer = NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: nil, queue: .main) { [weak self, weak probe] notice in
+                MainActor.assumeIsolated {
+                    guard let scroll = notice.object as? NSScrollView, scroll === probe?.enclosingScrollView else { return }
+                    self?.liveScroll = true
+                }
+            }
+            #endif
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self, weak probe] _ in
+                MainActor.assumeIsolated {
                     guard let self, let probe else { return }
                     self.sample(probe)
                 }
             }
+            self.timer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
         private func sample(_ probe: ScrollProbeView) {
             #if os(iOS)
@@ -54,12 +59,14 @@ typealias ScrollProbeView = NSView
             if interacting { target = nil }
             if let target {
                 let desired = min(CGFloat(target), maximum)
+                if abs(offset - desired) >= 0.5 {
                 #if os(iOS)
-                scroll.setContentOffset(CGPoint(x: 0, y: desired), animated: false)
+                    scroll.setContentOffset(CGPoint(x: 0, y: desired), animated: false)
                 #else
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: desired))
-                scroll.reflectScrolledClipView(scroll.contentView)
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: desired))
+                    scroll.reflectScrolledClipView(scroll.contentView)
                 #endif
+                }
                 // Retain the target while asynchronous photos settle. User input wins immediately.
                 if Date() < deadline { return }
                 self.target = nil

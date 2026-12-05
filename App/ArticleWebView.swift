@@ -13,7 +13,7 @@ struct ArticleWebView {
     let reload: () async -> Void
     let move: (Int) -> Void
     var initialOffset: Double = 0
-    var onScroll: (Double) -> Void = { _ in }
+    var onScroll: (Double, Bool) -> Void = { _, _ in }
     var openLink: (URL) -> Void = { _ in }
 
     @AppStorage("lightText") private var lightText = "#202020"
@@ -33,25 +33,6 @@ struct ArticleWebView {
         config.setURLSchemeHandler(mediaHandler, forURLScheme: "reader-image")
         // Isolated app script: publisher scripts remain blocked by the document CSP.
         coordinator.initialOffset = initialOffset; coordinator.onScroll = onScroll; coordinator.openLink = openLink
-        let playbackScript = """
-        \(ReaderPresentation.navigation(initialOffset: initialOffset))
-        \(ReaderPresentation.afterFirstFrame)
-        document.addEventListener('play', function(event) {
-          if (event.target.tagName === 'VIDEO') {
-            window.webkit.messageHandlers.cacheVideo.postMessage(event.target.currentSrc || event.target.src);
-          }
-        }, true);
-        let pull = 0, lastWheel = 0;
-        document.addEventListener('wheel', function(event) {
-          if (Date.now() - lastWheel > 400) pull = 0;
-          lastWheel = Date.now();
-          if (window.scrollY <= 0 && event.deltaY < 0) {
-            pull -= event.deltaY;
-            if (pull > 160) { pull = 0; window.webkit.messageHandlers.readerRefresh.postMessage('refresh'); }
-          } else { pull = 0; }
-        }, {passive:true});
-        """
-        config.userContentController.addUserScript(WKUserScript(source: playbackScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         for name in ["readerScroll", "readerLink"] {
             config.userContentController.add(coordinator, contentWorld: .defaultClient, name: name)
         }
@@ -117,7 +98,7 @@ struct ArticleWebView {
     }
     @MainActor class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var initialOffset: Double = 0
-        var onScroll: (Double) -> Void = { _ in }
+        var onScroll: (Double, Bool) -> Void = { _, _ in }
         var openLink: (URL) -> Void = { _ in }
         var move: (Int) -> Void
         var reload: () async -> Void
@@ -150,8 +131,11 @@ struct ArticleWebView {
         }
         func load(_ html: String, in webView: ReaderWebView) {
             LaunchMetrics.mark("Article navigation started")
-            let positionedHTML = html.replacingOccurrences(of: "<html ", with: "<html data-reader-scroll=\"\(initialOffset)\" ")
-            activeNavigation = webView.loadHTMLString(positionedHTML, baseURL: URL(string: "https://com.currentreader.current/"))
+            let controller = webView.configuration.userContentController
+            controller.removeAllUserScripts()
+            let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + Self.playbackScript
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            activeNavigation = webView.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
             LaunchMetrics.mark("Article navigation submitted")
             loadTimeout?.cancel()
             loadTimeout = Task { @MainActor [weak self, weak webView] in
@@ -161,6 +145,23 @@ struct ArticleWebView {
                 self.recover(webView)
             }
         }
+        private static let playbackScript = """
+            \(ReaderPresentation.afterFirstFrame)
+            document.addEventListener('play', function(event) {
+              if (event.target.tagName === 'VIDEO') {
+                window.webkit.messageHandlers.cacheVideo.postMessage(event.target.currentSrc || event.target.src);
+              }
+            }, true);
+            let pull = 0, lastWheel = 0;
+            document.addEventListener('wheel', function(event) {
+              if (Date.now() - lastWheel > 400) pull = 0;
+              lastWheel = Date.now();
+              if (window.scrollY <= 0 && event.deltaY < 0) {
+                pull -= event.deltaY;
+                if (pull > 160) { pull = 0; flushScroll(); window.webkit.messageHandlers.readerRefresh.postMessage('refresh'); }
+              } else { pull = 0; }
+            }, {passive:true});
+            """
         // Confirm actual layout before recording the first readable article.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard navigation === activeNavigation else { return }
@@ -194,8 +195,10 @@ struct ArticleWebView {
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
-            if message.name == "readerScroll", let offset = message.body as? Double {
-                onScroll(offset)
+            if message.name == "readerScroll", let value = message.body as? [String: Any],
+               let key = value["key"] as? String, key == input?.article.key,
+               let offset = value["offset"] as? Double {
+                onScroll(offset, value["flush"] as? Bool == true)
             } else if message.name == "readerLink", let value = message.body as? [String: Any],
                       let raw = value["url"] as? String, let url = URL(string: raw),
                       ["https", "http"].contains(url.scheme ?? "") {

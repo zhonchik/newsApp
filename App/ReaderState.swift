@@ -41,29 +41,34 @@ import os
     @Published var linkError: String?
     private var linkTask: Task<Void, Never>?
     private var historySave: Task<Void, Never>?
+    private var historySaveDeadline: ContinuousClock.Instant?
     private let historyWriter = ReaderHistoryWriter()
     private var historyRevision: UInt64 = 0
+    private var historyRestored = false
     private var navigationID = UUID()
-    private static var historyFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Current/reader-history.json")
-    }
     var canGoHome: Bool { history.canGoHome }
     func scrollOffset(for key: String) -> Double {
         history.entries.first(where: { $0.document.key == key })?.offset ?? 0
     }
-    init() {
-        if let data = try? Data(contentsOf: Self.historyFile),
-           let saved = try? JSONDecoder().decode(ReaderHistory.self, from: data), let root = saved.root, root.hasArticleBody {
-            history = saved; document = saved.current?.document; selection = root.key
+    func restoreHistory(library: LibraryContainer) async {
+        guard !historyRestored else { return }
+        let saved = await library.restoredHistory()
+        guard !historyRestored, !Task.isCancelled else { return }
+        historyRestored = true
+        if let saved, let root = saved.root {
+            history = saved
+            document = saved.current?.document
+            selection = root.key
         }
     }
     func saveHistory() {
+        guard historyRestored else { return }
         historySave?.cancel()
+        historySave = nil
+        historySaveDeadline = nil
         historyRevision += 1
         let revision = historyRevision
         let snapshot = history
-        let file = Self.historyFile
         let writer = historyWriter
         #if os(iOS)
         let background = UIApplication.shared.beginBackgroundTask(withName: "Save reading position")
@@ -74,7 +79,7 @@ import os
                 if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
                 #endif
             }
-            do { try await writer.save(snapshot, to: file, revision: revision) }
+            do { try await writer.save(snapshot, revision: revision) }
             catch {
                 updateFailed = true
                 updateMessage = "Could not save reading position: " + error.localizedDescription
@@ -82,14 +87,23 @@ import os
         }
     }
 
-    func recordScroll(key: String, offset: Double) {
-        guard offset.isFinite, let entry = history.entries.first(where: { $0.document.key == key }),
-              abs(entry.offset - max(0, offset)) >= 0.5 else { return }
-        history.scroll(key: key, offset: offset)
-        historySave?.cancel()
+    func recordScroll(key: String, offset: Double, flush: Bool) {
+        let changed = history.scroll(key: key, offset: offset)
+        if flush {
+            if changed || historySave != nil { saveHistory() }
+            return
+        }
+        guard changed else { return }
+        historySaveDeadline = .now.advanced(by: .milliseconds(300))
+        guard historySave == nil else { return }
         historySave = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            self?.saveHistory()
+            while let deadline = self?.historySaveDeadline, !Task.isCancelled {
+                if deadline <= .now {
+                    self?.saveHistory()
+                    return
+                }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            }
         }
     }
     private func cancelLink() {
@@ -126,6 +140,8 @@ import os
         guard worker == nil, !opening else { return }
         opening = true; starting = true; startupError = nil
         defer { opening = false }
+        await restoreHistory(library: library)
+        guard !Task.isCancelled else { return }
         do {
             let background = try await library.worker()
             worker = background
@@ -176,6 +192,7 @@ import os
     func retryPage() { articleError = nil; renderVersion += 1 }
     private func beginBackgroundWork() {
         guard let worker, !backgroundStarted else { return }
+        if let document, displayedKey != document.key, articleError == nil { return }
         backgroundStarted = true
         maintenance = Task(priority: .utility) { [weak self] in
             do {

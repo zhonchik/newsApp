@@ -51,11 +51,15 @@ enum LaunchMetrics {
         catch { store = nil; throw error }
     }
 
+    private var historyRead: (id: UUID, task: Task<ReaderHistory?, Never>)?
     private var restoreTask: Task<ReaderPage?, Never>?
 
     func beginRestore() {
         guard restoreTask == nil else { return }
+        let history = beginHistoryRead().task
         restoreTask = Task.detached(priority: .userInitiated) {
+            // The full session takes precedence over the single-article launch cache.
+            guard await history.value == nil else { return nil }
             LaunchMetrics.mark("Reading saved article")
             let id = OSSignpostID(log: LaunchMetrics.log)
             os_signpost(.begin, log: LaunchMetrics.log, name: "Read launch cache", signpostID: id)
@@ -68,6 +72,21 @@ enum LaunchMetrics {
             LaunchMetrics.mark(page.reusedBody ? "Launch article ready (cached body)" : "Launch article ready (new body)")
             return page
         }
+    }
+
+    func restoredHistory() async -> ReaderHistory? {
+        let read = beginHistoryRead()
+        let history = await read.task.value
+        if historyRead?.id == read.id { historyRead = nil }
+        return history
+    }
+
+    private func beginHistoryRead() -> (id: UUID, task: Task<ReaderHistory?, Never>) {
+        if let historyRead { return historyRead }
+        let task = Task.detached(priority: .userInitiated) { ReaderHistory.load(from: ReaderHistory.file) }
+        let read = (id: UUID(), task: task)
+        historyRead = read
+        return read
     }
 
     func restore() async {

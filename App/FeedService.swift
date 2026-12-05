@@ -271,7 +271,8 @@ actor FeedService {
         result.innerHTML;
         """
         let extractor = await ArticleExtractor()
-        return try await extractor.extract(script: script, url: url)
+        let html = try await extractor.extract(script: script, url: url)
+        return html.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private static func telegramImages(_ post: Element) throws -> String {
         var html = ""
@@ -349,6 +350,7 @@ final class FeedParser: NSObject, XMLParserDelegate {
     private var timeout: Task<Void, Never>?
     private var script = ""
     func extract(script: String, url: String) async throws -> String {
+        try Task.checkCancellation()
         self.script = script
         let configuration = WKWebViewConfiguration(); configuration.websiteDataStore = .nonPersistent()
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -377,7 +379,7 @@ final class FeedParser: NSObject, XMLParserDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.evaluateJavaScript(script) { result, error in
             if let error { self.finish(.failure(error)) }
-            else { self.finish(.success((result as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))) }
+            else { self.finish(.success(result as? String ?? "")) }
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(.failure(error)) }

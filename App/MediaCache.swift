@@ -45,6 +45,7 @@ actor MediaCache {
     }
     private var formattingRequest = UUID()
     private var lastBody: FormattedBody?
+    private var bodyRevision = 0
     private var bodyNeedsSave = false
     private nonisolated var bodyFile: URL { directory.appendingPathComponent("last-formatted-body") }
 
@@ -57,7 +58,10 @@ actor MediaCache {
         }.value
         if formattingRequest == request {
             lastBody = result.body
-            if !result.reused { bodyNeedsSave = true }
+            if !result.reused {
+                bodyRevision += 1
+                bodyNeedsSave = true
+            }
         }
         return (result.body.html, result.reused, result.body.nativeBody)
     }
@@ -90,14 +94,15 @@ actor MediaCache {
         return (result, false)
     }
 
-    func saveFormattedBody() throws {
+    func saveFormattedBody() async throws {
         guard bodyNeedsSave, let body = lastBody else { return }
         bodyNeedsSave = false
-        let data = try JSONEncoder().encode(body)
-        guard data.count <= min(limit / 8, 4 * 1024 * 1024) else { return }
+        let revision = bodyRevision
+        let data = try await Task.detached(priority: .utility) { try JSONEncoder().encode(body) }.value
+        guard bodyRevision == revision, data.count <= min(limit / 8, 4 * 1024 * 1024) else { return }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try writeManaged(data, to: bodyFile)
-        try trimAfterWrite()
+        try await trimAfterWrite()
     }
 
     func rewrite(_ html: String) throws -> String {
@@ -149,7 +154,9 @@ actor MediaCache {
         return Entry(file: file, mime: entry.mime, size: entry.size)
     }
     private func touch(_ file: URL) {
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        if (try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)) != nil {
+            recordCacheChange(file)
+        }
     }
     private nonisolated func hasCachedMedia(_ url: String) -> Bool {
         let file = mediaFile(url)
@@ -168,18 +175,24 @@ actor MediaCache {
         if let task = pending[url] { return try await task.value }
         // A forced refresh keeps the previous offline copy until replacement succeeds.
         if !force {
-            try? FileManager.default.removeItem(at: file)
-            try? FileManager.default.removeItem(at: metadata)
+            try? removeEntry(file)
         }
         let task = Task { try await self.download(url, file: file, metadata: metadata) }
         pending[url] = task
         defer { pending[url] = nil }
         return try await task.value
     }
+    private static let imageWidthStep = 128
+    private static let maximumImageWidth = 4096
+
     static func imageWidth(_ pixels: Double) -> Int {
         guard pixels.isFinite, pixels > 0 else { return 0 }
         // Share renditions across nearby window sizes and bound the number of variants.
-        return Int((min(pixels, 4096) / 128).rounded(.up)) * 128
+        return Int((min(pixels, Double(maximumImageWidth)) / Double(imageWidthStep)).rounded(.up)) * imageWidthStep
+    }
+
+    private func renditionFile(for original: URL, width: Int) -> URL {
+        directory.appendingPathComponent(original.lastPathComponent + "-w" + String(width))
     }
 
     func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
@@ -190,7 +203,7 @@ actor MediaCache {
         let width = Self.imageWidth(Double(pixelWidth))
         guard width > 0, let normalized = MediaURL.resolve(url.absoluteString) else { return (try await entry(for: url), nil) }
         let source = mediaFile(normalized)
-        let file = directory.appendingPathComponent(source.lastPathComponent + "-w" + String(width))
+        let file = renditionFile(for: source, width: width)
         if let rendition = cachedEntry(file) {
             touch(source)
             return (rendition, nil)
@@ -207,6 +220,7 @@ actor MediaCache {
         if let size = cachedRenditionSize(file) {
             let rendition = Entry(file: file, mime: renditionMime, size: size)
             try? writeManaged(JSONEncoder().encode(rendition), to: file.appendingPathExtension("json"))
+            _ = queueTrimAfterWrite()
             return (rendition, nil)
         }
         guard let inode = sourceInode(original.file) else { return (original, nil) }
@@ -246,8 +260,8 @@ actor MediaCache {
             try writeManaged(data, to: file)
             try writeManaged(JSONEncoder().encode(rendition), to: file.appendingPathExtension("json"))
             touch(original.file)
-            try trimAfterWrite()
-            return FileManager.default.fileExists(atPath: file.path) ? rendition : original
+            _ = queueTrimAfterWrite()
+            return rendition
         } catch {
             return original
         }
@@ -255,7 +269,7 @@ actor MediaCache {
 
     private func cachedRenditionSize(_ file: URL) -> Int? {
         guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        touch(file)
         return size
     }
 
@@ -310,26 +324,28 @@ actor MediaCache {
         let count = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
         guard count > 0, count <= min(80 * 1024 * 1024, limit - 4096) else { throw URLError(.dataLengthExceedsMaximum) }
         if mime.hasPrefix("image/"), let existing = cachedEntry(file),
-           existing.mime == mime, existing.size == count,
-           FileManager.default.contentsEqual(atPath: file.path, andPath: temporary.path) {
-            return existing
+           existing.mime == mime, existing.size == count, let inode = sourceInode(file) {
+            let identical = await Task.detached(priority: .utility) {
+                FileManager.default.contentsEqual(atPath: file.path, andPath: temporary.path)
+            }.value
+            if identical, sourceInode(file) == inode { return existing }
         }
         usageUpperBound = usageUpperBound.map { $0 + count }
         if FileManager.default.fileExists(atPath: file.path) {
             _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
         } else { try FileManager.default.moveItem(at: temporary, to: file) }
+        recordCacheChange(file)
         try FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         let entry = Entry(file: file, mime: mime, size: count)
         do { try writeManaged(JSONEncoder().encode(entry), to: metadata) }
         catch { try? FileManager.default.removeItem(at: file); throw error }
         if mime.hasPrefix("image/") {
-            let prefix = file.lastPathComponent + "-w"
-            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            for name in names where name.hasPrefix(prefix) {
-                try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            // Widths are bucketed, including copies whose originals were evicted.
+            for width in stride(from: Self.imageWidthStep, through: Self.maximumImageWidth, by: Self.imageWidthStep) {
+                try removeEntry(renditionFile(for: file, width: width))
             }
         }
-        try trimAfterWrite()
+        _ = queueTrimAfterWrite()
         return entry
     }
     static let limitKey = "readerCacheLimitMB"
@@ -356,24 +372,25 @@ actor MediaCache {
     func article(_ key: String) -> CachedArticle? {
         let file = articleFile(key)
         guard let data = try? Data(contentsOf: file), let article = try? JSONDecoder().decode(CachedArticle.self, from: data) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        touch(file)
         return article
     }
-    func storeArticle(_ article: CachedArticle, key: String) throws {
+    func storeArticle(_ article: CachedArticle, key: String) async throws {
         try writeArticle(article, key: key)
-        try trimAfterWrite()
+        try await trimAfterWrite()
     }
     private func writeArticle(_ article: CachedArticle, key: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try writeManaged(JSONEncoder().encode(article), to: articleFile(key))
     }
 
-    /// Feed imports yield between batches so reader media requests can run.
-    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) throws -> Set<String> {
+    /// Give visible media requests a scheduling point between individual bodies.
+    func storeFeedBodies(_ batch: ArraySlice<(ArticleLink, RemoteArticle)>, revision: Int) async throws -> Set<String> {
         var changed = false
         var revised = Set<String>()
         do {
             for (link, item) in batch {
+                await Task.yield()
                 try Task.checkCancellation()
                 // Background comparisons must not count as reading the article for LRU eviction.
                 if let data = try? Data(contentsOf: articleFile(link.key)),
@@ -386,19 +403,20 @@ actor MediaCache {
                 changed = true
             }
         } catch {
-            if changed { try? trimAfterWrite() }
+            if changed { try? await trimAfterWrite() }
             throw error
         }
-        if changed { try trimAfterWrite() }
+        if changed { try await trimAfterWrite() }
         return revised
     }
 
-    func migrateBatch(_ bodies: [(String, CachedArticle)]) throws -> Set<String> {
+    func migrateBatch(_ bodies: [(String, CachedArticle)]) async throws -> Set<String> {
         for (key, body) in bodies {
+            await Task.yield()
             try Task.checkCancellation()
             if article(key) == nil { try writeArticle(body, key: key) }
         }
-        try trimAfterWrite()
+        try await trimAfterWrite()
         return Set(bodies.compactMap { key, _ in
             FileManager.default.fileExists(atPath: articleFile(key).path) ? key : nil
         })
@@ -411,7 +429,10 @@ actor MediaCache {
         var failure: Error?
         for original in urls {
             try Task.checkCancellation()
-            do { _ = try await entry(for: original, force: force) }
+            do {
+                _ = try await entry(for: original, force: force)
+                try await trimAfterWrite()
+            }
             catch { failure = error }
         }
         if let failure { throw failure }
@@ -431,39 +452,93 @@ actor MediaCache {
     }
     // Replacements and failed writes can overestimate usage. A scan resets the bound.
     private var usageUpperBound: Int?
+    private var trimTask: Task<Void, Error>?
+    private var changedDuringScan = Set<String>()
+
+    private func recordCacheChange(_ file: URL) {
+        guard trimTask != nil else { return }
+        changedDuringScan.insert((file.pathExtension == "json" ? file.deletingPathExtension() : file).lastPathComponent)
+    }
+
     private func writeManaged(_ data: Data, to file: URL) throws {
         usageUpperBound = usageUpperBound.map { $0 + data.count }
         try data.write(to: file, options: .atomic)
+        recordCacheChange(file)
     }
-    private func trimAfterWrite() throws {
-        if let usageUpperBound, usageUpperBound <= limit { return }
-        try trim()
+
+    private func trimAfterWrite() async throws {
+        if let task = queueTrimAfterWrite() { try await task.value }
     }
-    func usage() throws -> Int {
-        try trim()
+
+    private func queueTrimAfterWrite() -> Task<Void, Error>? {
+        if let usageUpperBound, usageUpperBound <= limit { return nil }
+        // Visible images can use the committed file while cache accounting catches up.
+        return startTrim()
+    }
+
+    func usage() async throws -> Int {
+        try await trim()
         return usageUpperBound ?? 0
     }
-    private func files() throws -> [CachePolicy.Item] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
-        // Metadata is counted with its payload, so the displayed size includes sidecars.
-        return try urls.filter { $0.pathExtension.isEmpty }.map { url in
-            let value = try url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let metadata = try? url.appendingPathExtension("json").resourceValues(forKeys: [.fileSizeKey])
-            return CachePolicy.Item(key: url.lastPathComponent, bytes: (value.fileSize ?? 0) + (metadata?.fileSize ?? 0), accessed: value.contentModificationDate ?? .distantPast)
+
+    private static func fileItem(_ file: URL) throws -> CachePolicy.Item? {
+        let value: URLResourceValues
+        do { value = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }
+        guard let size = value.fileSize else { return nil }
+        let metadata = try? file.appendingPathExtension("json").resourceValues(forKeys: [.fileSizeKey])
+        return CachePolicy.Item(key: file.lastPathComponent, bytes: size + (metadata?.fileSize ?? 0), accessed: value.contentModificationDate ?? .distantPast)
+    }
+
+    private static func files(in directory: URL) throws -> [String: CachePolicy.Item] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [:] }
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        var items: [String: CachePolicy.Item] = [:]
+        for url in urls where url.pathExtension.isEmpty {
+            items[url.lastPathComponent] = try fileItem(url)
+        }
+        return items
+    }
+
+    private func removeEntry(_ file: URL) throws {
+        for url in [file, file.appendingPathExtension("json")] where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+            recordCacheChange(file)
         }
     }
-    func trim() throws {
-        let items = try files()
-        let evicted = Set(CachePolicy.evictions(items, limit: limit))
-        usageUpperBound = nil
-        for name in evicted {
-            let file = directory.appendingPathComponent(name)
-            try FileManager.default.removeItem(at: file)
-            let metadata = file.appendingPathExtension("json")
-            if FileManager.default.fileExists(atPath: metadata.path) { try FileManager.default.removeItem(at: metadata) }
+
+    private func startTrim() -> Task<Void, Error> {
+        if let trimTask { return trimTask }
+        let directory = directory
+        let scan = Task.detached(priority: .utility) { try Self.files(in: directory) }
+        let request = Task(priority: .utility) {
+            defer {
+                trimTask = nil
+                changedDuringScan.removeAll()
+            }
+            var items = try await scan.value
+            // Writers and visible hits can run during the scan. Re-read just their entries.
+            for name in changedDuringScan {
+                items[name] = try Self.fileItem(directory.appendingPathComponent(name))
+            }
+            try evict(from: items)
         }
-        usageUpperBound = items.reduce(0) { $0 + (evicted.contains($1.key) ? 0 : $1.bytes) }
+        trimTask = request
+        return request
+    }
+
+    func trim() async throws { try await startTrim().value }
+
+    private func evict(from items: [String: CachePolicy.Item]) throws {
+        let total = items.values.reduce(0) { $0 + $1.bytes }
+        guard total > limit else { usageUpperBound = total; return }
+        usageUpperBound = nil
+        var remaining = total
+        for name in CachePolicy.evictions(Array(items.values), limit: limit) {
+            try removeEntry(directory.appendingPathComponent(name))
+            remaining -= items[name]?.bytes ?? 0
+        }
+        usageUpperBound = remaining
     }
 
 }
@@ -490,7 +565,8 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
         let id = ObjectIdentifier(urlSchemeTask)
         let load = MediaLoad(urlSchemeTask)
         lock.lock(); loads[id] = load; lock.unlock()
-        Task.detached(priority: .utility) { [self] in
+        let priority: TaskPriority = load.request.url?.scheme == "reader-image" ? .userInitiated : .utility
+        Task.detached(priority: priority) { [self] in
             defer { Task { @MainActor in self.remove(id) } }
             do {
                 guard let url = load.request.url else { throw URLError(.badURL) }
