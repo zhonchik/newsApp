@@ -5,6 +5,7 @@ import SwiftUI
 import AVKit
 import ImageIO
 import WebKit
+import CoreText
 
 struct NativeArticleView: View {
     let content: NativeArticleBody
@@ -26,27 +27,26 @@ struct NativeArticleView: View {
 
     @Environment(\.colorSchemeContrast) private var contrast
     #if os(iOS)
-    private typealias PlatformFont = UIFont
     @ScaledMetric(relativeTo: .body) private var bodySize = UIFont.preferredFont(
         forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
     ).pointSize
+    @ScaledMetric(relativeTo: .caption) private var captionSize = UIFont.preferredFont(
+        forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)
+    ).pointSize
     #else
-    private typealias PlatformFont = NSFont
     private var bodySize: CGFloat { NSFont.preferredFont(forTextStyle: .body, options: [:]).pointSize }
+    private var captionSize: CGFloat { NSFont.preferredFont(forTextStyle: .caption1, options: [:]).pointSize }
     #endif
 
-    private var bodyTypeface: PlatformFont {
-        let size = bodySize * ReaderAppearance.bodyScale
+    private var typography: (body: Font, caption: Font, regular: Font, lineSpacing: CGFloat) {
+        let baseSize = bodySize
+        let size = baseSize * ReaderAppearance.bodyScale
         let weight = ReaderAppearance.bodyWeight(dark: scheme == .dark, increasedContrast: contrast == .increased)
-        // CSS 350 lies halfway between Apple's light (300) and regular (400).
-        let fraction = CGFloat(400 - weight) / 100
-        let system = PlatformFont.systemFont(ofSize: size, weight: .init(rawValue: PlatformFont.Weight.light.rawValue * fraction))
-        guard let serif = system.fontDescriptor.withDesign(.serif) else { return system }
-        #if os(iOS)
-        return UIFont(descriptor: serif, size: size)
-        #else
-        return NSFont(descriptor: serif, size: size) ?? system
-        #endif
+        let typeface = ReaderAppearance.regularTypeface(size: size, weight: weight)
+        let naturalHeight = CTFontGetAscent(typeface) + CTFontGetDescent(typeface) + CTFontGetLeading(typeface)
+        return (Font(typeface), Font(ReaderAppearance.regularTypeface(size: captionSize, weight: weight)),
+                Font(ReaderAppearance.regularTypeface(size: baseSize, weight: weight)),
+                max(0, size * ReaderAppearance.lineHeight - naturalHeight))
     }
 
     private var ink: Color {
@@ -58,21 +58,24 @@ struct NativeArticleView: View {
         return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
     var body: some View {
-        let typeface = bodyTypeface
+        let typography = self.typography
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .omitted))")
-                    .font(.system(.caption, design: .serif))
+                    .font(typography.caption)
                 if !ContentRules.isTelegram(article.url) {
-                    Text(displayTitle ?? article.title).font(.system(.title2, design: .serif).bold()).accessibilityAddTraits(.isHeader)
+                    Text(displayTitle ?? article.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
                 }
                 ForEach(content.blocks.indices, id: \.self) { index in
-                    block(content.blocks[index], index: index, typeface: typeface)
+                    block(content.blocks[index], index: index, bodyFont: typography.body, captionFont: typography.caption,
+                          lineSpacing: typography.lineSpacing)
                 }
                 if let url = URL(string: article.url) { Link(destination: url) { Text("Original article").underline() }
                     .environment(\.openURL, OpenURLAction { .systemAction($0) }) }
             }
-            .font(.system(.body, design: .serif))
+            .font(typography.regular)
             .frame(maxWidth: 680, alignment: .leading)
             .padding(.horizontal, 24).padding(.vertical, 16)
             .frame(maxWidth: .infinity)
@@ -101,19 +104,17 @@ struct NativeArticleView: View {
         #endif
     }
 
-    @ViewBuilder private func block(_ block: NativeArticleBody.Block, index: Int, typeface: PlatformFont) -> some View {
+    @ViewBuilder private func block(_ block: NativeArticleBody.Block, index: Int, bodyFont: Font, captionFont: Font, lineSpacing: CGFloat) -> some View {
         switch block {
         case .text(let style, _):
             let font: Font = switch style {
-            case .heading: .system(.title2, design: .serif).bold()
-            case .subheading: .system(.headline, design: .serif)
-            case .caption: .system(.caption, design: .serif)
-            case .paragraph, .quote: Font(typeface)
+            case .heading: .title2.bold()
+            case .subheading: .headline
+            case .caption: captionFont
+            case .paragraph, .quote: bodyFont
             }
-            let naturalHeight = typeface.ascender - typeface.descender + typeface.leading
-            let spacing = max(0, typeface.pointSize * ReaderAppearance.lineHeight - naturalHeight)
             Text(displayText[index] ?? AttributedString()).font(font).textSelection(.enabled)
-                .lineSpacing(style == .paragraph || style == .quote ? spacing : 5)
+                .lineSpacing(style == .paragraph || style == .quote ? lineSpacing : 5)
                 .padding(.leading, style == .quote ? 12 : 0)
                 .overlay(alignment: .leading) { if style == .quote { Rectangle().fill(.tint).frame(width: 3) } }
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])

@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import CryptoKit
 import SwiftUI
 import WebKit
@@ -7,28 +8,72 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
-    @MainActor func testWebArticleFontIsConsistentAcrossContentTypes() async throws {
+    private let fontSample = "Hamburgefonts Мягкий греческий Ιστορία"
+
+    private func fontSampleLine(_ font: CTFont) -> CTLine {
+        let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        return CTLineCreateWithAttributedString(NSAttributedString(string: fontSample, attributes: attributes))
+    }
+
+    @MainActor func testWebArticleTypographyIsConsistentAcrossContentTypes() async throws {
         let view = WKWebView()
-        let html = """
-        <html><head><style>\(ReaderAppearance.stylesheet(.saved()))</style></head><body>
-        <article><p id="paragraph">English and русский текст</p><h2 id="heading">Heading</h2>
-        <table><tr><td id="cell">Table text</td></tr></table>
-        <figure><figcaption id="caption">Caption</figcaption></figure>
-        <blockquote id="quote">Quoted text</blockquote><strong id="strong">Emphasis</strong>
-        <header id="header">Article introduction</header></article></body></html>
+        let cacheDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = MediaCache(directory: cacheDirectory)
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let body = """
+        <p style="font: 12px monospace">English and русский текст <strong>Emphasis</strong> <em>Italic</em></p>
+        <h2>Heading</h2><table><tr><td>Table text</td></tr></table>
+        <figure><figcaption>Caption</figcaption></figure><blockquote>Quoted text</blockquote>
+        <pre><code>Sample code</code></pre><dfn title="A definition">Term</dfn>
         """
-        view.loadHTMLString(html, baseURL: nil)
-        for _ in 0..<100 {
-            if (try? await view.evaluateJavaScript("!!document.getElementById('paragraph')")) as? Bool == true { break }
-            try await Task.sleep(for: .milliseconds(50))
+        for url in ["https://publisher.example/story", "https://t.me/example/42"] {
+            let document = ReaderDocument(url: try XCTUnwrap(URL(string: url)), title: "Headline", html: body)
+            let page = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0), cache: cache)
+            guard case .web(let html) = page.content else { return XCTFail("Expected WebKit fallback") }
+            view.appearance = NSAppearance(named: .aqua)
+            view.loadHTMLString(html, baseURL: nil)
+            let currentPage = "document.documentElement.dataset.readerKey === \(String(reflecting: document.key))"
+            for (appearance, dark) in [(NSAppearance.Name.aqua, false), (.darkAqua, true)] {
+                view.appearance = NSAppearance(named: appearance)
+                let ready = "\(currentPage) && matchMedia('(prefers-color-scheme: dark)').matches === \(dark)"
+                for _ in 0..<100 {
+                    if (try? await view.evaluateJavaScript(ready)) as? Bool == true { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let readyResult = try await view.evaluateJavaScript(ready)
+                XCTAssertEqual(readyResult as? Bool, true)
+                let styles = try await view.evaluateJavaScript("""
+                    (() => {
+                        const regular = ['body', 'header', 'footer a', 'article', 'p', 'td', 'figcaption',
+                                         'blockquote', 'em', 'code', 'button[popovertarget]', '[popover]'];
+                        const headings = document.querySelector('h1') ? ['h1', 'h2'] : ['h2'];
+                        const style = selector => getComputedStyle(document.querySelector(selector));
+                        const context = document.createElement('canvas').getContext('2d');
+                        const paragraph = style('p');
+                        context.font = paragraph.fontWeight + ' 20px ' + paragraph.fontFamily;
+                        return {
+                            family: [...regular, ...headings, 'strong'].map(selector => style(selector).fontFamily),
+                            weight: regular.map(selector => style(selector).fontWeight),
+                            bold: [...headings, 'strong'].map(selector => style(selector).fontWeight),
+                            italic: style('em').fontStyle,
+                            sampleWidth: context.measureText(\(String(reflecting: fontSample))).width,
+                            increasedContrast: matchMedia('(prefers-contrast: more)').matches
+                        };
+                    })()
+                    """)
+                let values = try XCTUnwrap(styles as? [String: Any])
+                let families = try XCTUnwrap(values["family"] as? [String])
+                XCTAssertEqual(Set(families), ["system-ui"], "Every reader element must request the system font for \(url)")
+                let contrast = try XCTUnwrap(values["increasedContrast"] as? Bool)
+                let weight = ReaderAppearance.bodyWeight(dark: dark, increasedContrast: contrast)
+                XCTAssertEqual(Set(try XCTUnwrap(values["weight"] as? [String])), [String(weight)], url)
+                XCTAssertEqual(Set(try XCTUnwrap(values["bold"] as? [String])), ["700"])
+                XCTAssertEqual(values["italic"] as? String, "italic")
+                let nativeFont = ReaderAppearance.regularTypeface(size: 20, weight: weight)
+                let expectedWidth = CTLineGetTypographicBounds(fontSampleLine(nativeFont), nil, nil, nil)
+                XCTAssertEqual(try XCTUnwrap(values["sampleWidth"] as? Double), expectedWidth, accuracy: 0.5, url)
+            }
         }
-        let families = try await view.evaluateJavaScript("['paragraph','heading','cell','caption','quote','strong','header'].map(id => getComputedStyle(document.getElementById(id)).fontFamily)")
-        let values = try XCTUnwrap(families as? [String])
-        XCTAssertEqual(values.count, 7)
-        XCTAssertTrue(values[0].contains("ui-serif"))
-        XCTAssertEqual(Set(values).count, 1, "Every article element must use the selected serif family")
-        let weight = try await view.evaluateJavaScript("getComputedStyle(document.getElementById('strong')).fontWeight")
-        XCTAssertEqual(weight as? String, "700")
     }
 
     func testBodyWeightAcrossThemesAndContrastSettings() {
@@ -36,6 +81,32 @@ final class NativeLayoutTests: XCTestCase {
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: false, increasedContrast: true), 400)
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: true, increasedContrast: false), 350)
         XCTAssertEqual(ReaderAppearance.bodyWeight(dark: true, increasedContrast: true), 400)
+    }
+
+    func testNativeArticleUsesTheSystemFontAtTheRequestedWeight() throws {
+        let weightAxis = NSNumber(value: 0x77676874)
+        // Variable instances can add the chosen axes to the system face's name.
+        func faceName(_ font: CTFont) -> Substring {
+            (CTFontCopyPostScriptName(font) as String).prefix { $0 != "_" }
+        }
+        for size: CGFloat in [10, 13, 15, 19.55] {
+            let expected = NSFont.systemFont(ofSize: size) as CTFont
+            let systemFace = faceName(expected)
+            for weight in [ReaderAppearance.regularWeight, ReaderAppearance.darkWeight] {
+                let font = ReaderAppearance.regularTypeface(size: size, weight: weight)
+                XCTAssertEqual(faceName(font), systemFace)
+                XCTAssertEqual(CTFontGetSize(font), size, accuracy: 0.01)
+                let variations = CTFontCopyVariation(font) as NSDictionary?
+                let actualWeight = (variations?[weightAxis] as? NSNumber)?.intValue ?? 400
+                XCTAssertEqual(actualWeight, weight)
+                for item in CTLineGetGlyphRuns(fontSampleLine(font)) as NSArray {
+                    let run = item as! CTRun
+                    let attributes = CTRunGetAttributes(run) as NSDictionary
+                    let renderedFont = try XCTUnwrap(attributes[kCTFontAttributeName]) as! CTFont
+                    XCTAssertEqual(faceName(renderedFont), systemFace)
+                }
+            }
+        }
     }
 
     @MainActor func testNativeReaderRestoresSavedScrollOffset() async throws {

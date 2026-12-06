@@ -1,6 +1,13 @@
 import Foundation
 import NaturalLanguage
 import CoreFoundation
+import CoreText
+import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 struct ReaderPalette: Sendable, Equatable {
     let lightText: String
@@ -19,33 +26,42 @@ struct ReaderPalette: Sendable, Equatable {
 }
 
 enum ReaderAppearance {
-    static let articleFontFamily = "ui-serif, Georgia, serif"
     static let bodyScale = 1.15
     static let lineHeight = 1.7
     static let darkWeight = 350
     static let regularWeight = 400
+    private static let weightAxis = NSNumber(value: 0x77676874) // OpenType 'wght'
 
     static func bodyWeight(dark: Bool, increasedContrast: Bool) -> Int {
         dark && !increasedContrast ? darkWeight : regularWeight
     }
 
+    static func regularTypeface(size: CGFloat, weight: Int) -> CTFont {
+        #if os(iOS)
+        let font = UIFont.systemFont(ofSize: size) as CTFont
+        #else
+        let font = NSFont.systemFont(ofSize: size) as CTFont
+        #endif
+        let descriptor = CTFontDescriptorCreateCopyWithVariation(CTFontCopyFontDescriptor(font), weightAxis, CGFloat(weight))
+        return CTFontCreateCopyWithAttributes(font, size, nil, descriptor)
+    }
+
     static func stylesheet(_ palette: ReaderPalette) -> String {
         """
-        :root { color-scheme: light dark; font: -apple-system-body; }
-        body { color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
-        @media (prefers-color-scheme: dark) { body { color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); } }
-        article, article *, h1 { font-family:\(articleFontFamily); }
+        :root { color-scheme: light dark; font: -apple-system-body; font-family:system-ui; }
+        body { font-weight:\(regularWeight); color: \(ReaderPalette.valid(palette.lightText, fallback: "#202020")); background: \(ReaderPalette.valid(palette.lightBackground, fallback: "#FFFFFF")); }
+        @media (prefers-color-scheme: dark) {
+            body { font-weight:\(darkWeight); color: \(ReaderPalette.valid(palette.darkText, fallback: "#DEDCD8")); background: \(ReaderPalette.valid(palette.darkBackground, fallback: "#181818")); }
+        }
+        @media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+            body { font-weight:\(regularWeight); }
+        }
+        body * { font-family:inherit; }
         article { font-size:\(bodyScale)em; line-height:\(lineHeight); }
         article p { margin-block:0 1em; }
         article, h1 { -webkit-hyphens:auto; hyphens:auto; }
         pre, code, kbd, samp { -webkit-hyphens:none; hyphens:none; }
-        @media (prefers-color-scheme: dark) {
-            article { font-weight:\(darkWeight); }
-            article :is(strong,b) { font-weight:700; }
-        }
-        @media (prefers-color-scheme: dark) and (prefers-contrast: more) {
-            article { font-weight:\(regularWeight); }
-        }
+        article :is(strong,b) { font-weight:700; }
         h1 { font-size:1.4em; line-height:1.3; }
         h2,h3,h4 { line-height:1.3; }
         """
