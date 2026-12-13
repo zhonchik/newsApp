@@ -12,6 +12,7 @@ struct HybridArticleReader: View {
     var scrollOffset: (String) -> Double = { _ in 0 }
     var onScroll: (String, Double, Bool) -> Void = { _, _, _ in }
     var openLink: (URL) -> Void = { _ in }
+    var previewImage: (ImagePreviewRequest) -> Void = { _ in }
 
     @AppStorage("lightText") private var lightText = "#202020"
     @AppStorage("lightBackground") private var lightBackground = "#FFFFFF"
@@ -37,12 +38,14 @@ struct HybridArticleReader: View {
                 let key = page.input.article.key
                 let offset = scrollOffset(key)
                 if let native = page.nativeBody {
-                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } })
+                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } },
+                        previewImage: { if isRequestedPage { previewImage($0) } })
                         .id(key)
                 } else {
                     ArticleWebView(launchPage: page, article: page.input.article, hiddenText: page.input.hiddenText,
                         renderVersion: page.input.version, onDisplay: { if isRequestedPage { onDisplay("WebKit") } },
-                        onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: offset, onScroll: { onScroll(key, $0, $1) }, openLink: { if isRequestedPage { openLink($0) } })
+                        onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: offset, onScroll: { onScroll(key, $0, $1) }, openLink: { if isRequestedPage { openLink($0) } },
+                        previewImage: { if isRequestedPage { previewImage($0) } })
                         .id(key)
                 }
             } else { Color.clear.accessibilityHidden(true) }

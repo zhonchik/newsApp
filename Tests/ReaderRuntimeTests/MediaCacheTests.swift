@@ -58,6 +58,9 @@ final class MediaCacheTests: XCTestCase {
         let reopened = MediaCache(directory: root, limitBytes: 1024 * 1024, session: session)
         let reused = try await reopened.displayImage(for: url, pixelWidth: 250)
         XCTAssertEqual(reused.file, portrait.file)
+        let preview = await reopened.previewImage(for: url, displayWidth: 256)
+        XCTAssertEqual(preview?.width, 960)
+        XCTAssertEqual(preview?.height, 480)
         let untouched = try await reopened.entry(for: url)
         XCTAssertEqual(try Data(contentsOf: untouched.file), original)
         let managedBytes = try [untouched, portrait, landscape].reduce(0) { total, entry in
@@ -72,6 +75,9 @@ final class MediaCacheTests: XCTestCase {
         let offline = try await reopened.displayImage(for: url, pixelWidth: 640)
         XCTAssertEqual(offline.file, landscape.file)
         XCTAssertEqual(offline.mime, "image/jpeg")
+        let offlinePreview = await reopened.previewImage(for: url, displayWidth: 640)
+        XCTAssertEqual(offlinePreview?.width, 640)
+        XCTAssertEqual(offlinePreview?.height, 320)
     }
 
     func testChangedOriginalInvalidatesItsOfflineRenditionsWithoutRemovingOtherPhotos() async throws {

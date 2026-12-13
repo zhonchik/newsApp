@@ -5,6 +5,19 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class ReaderPresentationTests: XCTestCase {
+    func testPreviewFitsOnOpenAndLimitsPanToZoomedPhoto() {
+        let image = CGSize(width: 1200, height: 600)
+        let viewport = CGSize(width: 300, height: 600)
+        let start = PhotoTransform()
+        XCTAssertEqual(start.scale, 1)
+        let swipe = CGSize(width: -500, height: 500)
+        XCTAssertEqual(start.applying(drag: swipe, image: image, viewport: viewport), start)
+        let zoom = start.applying(magnification: 3, anchor: .trailing, image: image, viewport: viewport)
+        XCTAssertEqual(zoom.offset, CGSize(width: -300, height: 0))
+        XCTAssertEqual(zoom.applying(drag: swipe, image: image, viewport: viewport), zoom)
+        XCTAssertEqual(zoom.applying(magnification: 0.1, image: image, viewport: viewport), start)
+    }
+
     @MainActor func testLinksStayInsideExceptOriginalAndScrollRestores() async throws {
         let ready = expectation(description: "Navigation script loaded")
         let links = expectation(description: "Both links intercepted")
@@ -72,7 +85,7 @@ final class ReaderPresentationTests: XCTestCase {
         let item = RemoteArticle(id: "saved", title: "Saved article", url: "https://example.org/story", text: "", published: Date())
         let record = Article(item: item, subscription: subscription)
         record.key = "saved"
-        let content = CachedArticle(text: "", html: "<table><tr><td>Saved article text</td></tr></table><img width='80' height='80' src='https://example.org/photo.jpg'>", feedHTML: "")
+        let content = CachedArticle(text: "", html: "<table><tr><td>Saved article text</td></tr></table><a href='https://example.org/related'><img width='80' height='80' src='https://example.org/photo.jpg'></a>", feedHTML: "")
         let document = ReaderDocument(ArticleLink(record, hiddenText: ""), content: content)
         let input = ReaderPage.Input(article: document, hiddenText: "", palette: .saved(), version: 0)
         let page = await ReaderPage.prepare(input, cache: cache)
@@ -86,8 +99,11 @@ final class ReaderPresentationTests: XCTestCase {
         let observer = PageObserver(ready: ready, requested: requested)
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(observer, forURLScheme: "reader-image")
-        config.userContentController.add(observer, contentWorld: .defaultClient, name: "readerReady")
-        config.userContentController.addUserScript(WKUserScript(source: ReaderPresentation.afterFirstFrame,
+        for name in ["readerReady", "readerPreview", "readerLink", "readerScroll"] {
+            config.userContentController.add(observer, contentWorld: .defaultClient, name: name)
+        }
+        let script = ReaderPresentation.navigation(initialOffset: 0) + "\n" + ReaderPresentation.afterFirstFrame
+        config.userContentController.addUserScript(WKUserScript(source: script,
             injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let start = ProcessInfo.processInfo.systemUptime
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 500),
@@ -99,6 +115,9 @@ final class ReaderPresentationTests: XCTestCase {
         defer { window.orderOut(nil) }
         view.loadHTMLString(html, baseURL: nil)
         await fulfillment(of: [ready, requested], timeout: 30)
+        observer.preview = expectation(description: "Preview requested independently of enclosing link")
+        _ = try await view.evaluateJavaScript("document.querySelector('.reader-photo button').click()")
+        if let preview = observer.preview { await fulfillment(of: [preview], timeout: 5) }
         let text = try await view.evaluateJavaScript("document.querySelector('article').innerText")
         XCTAssertEqual((text as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), "Saved article text")
         if let frame = observer.readyTime {
@@ -111,11 +130,22 @@ final class ReaderPresentationTests: XCTestCase {
     let ready: XCTestExpectation
     let requested: XCTestExpectation
     var readyTime: TimeInterval?
+    var preview: XCTestExpectation?
     init(ready: XCTestExpectation, requested: XCTestExpectation) {
         self.ready = ready
         self.requested = requested
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "readerScroll" { return }
+        if message.name == "readerLink" { return XCTFail("Preview followed the image link") }
+        if message.name == "readerPreview" {
+            let data = message.body as? [String: String]
+            XCTAssertEqual(data?["key"], "saved")
+            let source = data?["src"].flatMap { URL(string: $0) }.flatMap(MediaRequest.displayImageRequest)
+            XCTAssertEqual(source?.url.absoluteString, "https://example.org/photo.jpg")
+            preview?.fulfill()
+            return
+        }
         XCTAssertEqual(message.body as? String, "saved")
         readyTime = ProcessInfo.processInfo.systemUptime
         ready.fulfill()

@@ -50,19 +50,37 @@ enum ReaderPresentation {
           if (!key) return;
 
           const photos = document.querySelectorAll('img[data-reader-src]');
-          const updatePhotos = () => {
+          const addPreview = photo => {
+            const frame = document.createElement('span');
+            frame.className = 'reader-photo';
+            const link = photo.closest('a[href]');
+            const target = link && link.childElementCount === 1 && link.firstElementChild === photo
+              && !link.textContent.trim() ? link : photo;
+            target.replaceWith(frame);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.setAttribute('aria-label', 'Preview image');
+            button.addEventListener('click', event => {
+              event.preventDefault();
+              event.stopPropagation();
+              window.webkit.messageHandlers.readerPreview.postMessage({key, src: photo.src, alt: photo.alt});
+            });
+            frame.append(target, button);
+          };
+          const updatePhotos = (setup = false) => {
             const column = document.querySelector('article')?.clientWidth || window.innerWidth;
             const pixels = Math.min(4096, Math.max(1, column * window.devicePixelRatio));
             const width = Math.ceil(pixels / 128) * 128;
             for (const photo of photos) {
+              if (setup) addPreview(photo);
               const original = new URL(photo.dataset.readerSrc);
               original.protocol = 'reader-image:';
               original.search = '?' + width + (original.search ? '&' + original.search.slice(1) : '');
               if (photo.getAttribute('src') !== original.href) photo.src = original.href;
             }
           };
-          updatePhotos();
-          window.addEventListener('resize', updatePhotos);
+          updatePhotos(true);
+          window.addEventListener('resize', () => updatePhotos());
           requestAnimationFrame(function() { requestAnimationFrame(function() {
             window.webkit.messageHandlers.readerReady.postMessage(key);
             for (const element of document.querySelectorAll('iframe[data-reader-src]')) {

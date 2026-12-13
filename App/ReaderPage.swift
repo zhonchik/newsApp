@@ -112,6 +112,13 @@ struct ReaderPage: Sendable {
         video, iframe { display:block; width:100%; height:auto; aspect-ratio:16/9; border:0; background:#181818; object-fit:contain; }
         /* Reserve space while loading, then use the photo’s intrinsic proportions. */
         img:not([width][height]) { aspect-ratio:auto 16/9; }
+        .reader-photo { display:block; position:relative; }
+        .reader-photo > button { position:absolute; top:6px; right:6px; width:44px; height:44px; cursor:pointer;
+          appearance:none; border:0; border-radius:50%; background:rgba(0,0,0,.65); color:white; }
+        .reader-photo > button::before, .reader-photo > button::after { content:""; position:absolute;
+          width:8px; height:8px; border:solid currentColor; }
+        .reader-photo > button::before { top:13px; right:13px; border-width:2px 2px 0 0; }
+        .reader-photo > button::after { bottom:13px; left:13px; border-width:0 0 2px 2px; }
         figure { margin:1.5em 0; }
         figcaption { font-size:0.8em; color:inherit; }
         body > header, body > footer { font: -apple-system-caption1; font-family:inherit; font-weight:inherit; color:inherit; }
