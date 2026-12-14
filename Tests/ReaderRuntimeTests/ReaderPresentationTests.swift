@@ -5,17 +5,35 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class ReaderPresentationTests: XCTestCase {
-    func testPreviewFitsOnOpenAndLimitsPanToZoomedPhoto() {
-        let image = CGSize(width: 1200, height: 600)
+    @MainActor func testPreviewFitsOnOpenAndLimitsPanToZoomedPhoto() {
         let viewport = CGSize(width: 300, height: 600)
-        let start = PhotoTransform()
-        XCTAssertEqual(start.scale, 1)
-        let swipe = CGSize(width: -500, height: 500)
-        XCTAssertEqual(start.applying(drag: swipe, image: image, viewport: viewport), start)
-        let zoom = start.applying(magnification: 3, anchor: .trailing, image: image, viewport: viewport)
-        XCTAssertEqual(zoom.offset, CGSize(width: -300, height: 0))
-        XCTAssertEqual(zoom.applying(drag: swipe, image: image, viewport: viewport), zoom)
-        XCTAssertEqual(zoom.applying(magnification: 0.1, image: image, viewport: viewport), start)
+        let layout = PhotoLayout(image: CGSize(width: 1200, height: 600), viewport: viewport)
+        XCTAssertEqual(layout.size, CGSize(width: 300, height: 150))
+        XCTAssertGreaterThanOrEqual(layout.maximumZoom, 4)
+
+        let clip = PhotoClipView(frame: CGRect(origin: .zero, size: viewport))
+        clip.documentView = NSView(frame: CGRect(origin: .zero, size: layout.size))
+        let swipe = CGRect(x: 500, y: -500, width: 300, height: 600)
+        XCTAssertEqual(clip.constrainBoundsRect(swipe).origin, CGPoint(x: 0, y: -225))
+
+        // At 3x the visible rectangle spans a third of each original dimension.
+        let zoom = CGRect(x: 500, y: -500, width: 100, height: 200)
+        clip.bounds = zoom
+        XCTAssertEqual(clip.constrainBoundsRect(zoom).origin, CGPoint(x: 200, y: -25))
+        let pan = CGRect(x: 125, y: 500, width: 100, height: 200)
+        XCTAssertEqual(clip.constrainBoundsRect(pan).origin, CGPoint(x: 125, y: -25))
+        clip.bounds = swipe
+        XCTAssertEqual(clip.constrainBoundsRect(swipe).origin, CGPoint(x: 0, y: -225))
+    }
+
+    func testPreviewCanZoomToOriginalPixelsAfterRotation() {
+        let image = CGSize(width: 6000, height: 12000)
+        let portrait = PhotoLayout(image: image, viewport: CGSize(width: 300, height: 600))
+        XCTAssertEqual(portrait.size, CGSize(width: 300, height: 600))
+        XCTAssertEqual(portrait.maximumZoom, 20)
+        let landscape = PhotoLayout(image: image, viewport: CGSize(width: 600, height: 300))
+        XCTAssertEqual(landscape.size, CGSize(width: 150, height: 300))
+        XCTAssertEqual(landscape.maximumZoom, 40)
     }
 
     @MainActor func testLinksStayInsideExceptOriginalAndScrollRestores() async throws {
