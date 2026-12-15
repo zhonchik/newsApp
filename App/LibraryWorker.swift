@@ -4,8 +4,16 @@ import ReaderContent
 import Foundation
 import SwiftData
 
-/// Constructed in a detached task so SwiftData owns a background executor.
-@ModelActor actor LibraryWorker {
+/// Use the default actor executor: SwiftData's context executor can run a
+/// synchronous snapshot inline on the calling main thread. Contexts and models
+/// stay local to this actor; only value snapshots cross back to the UI.
+actor LibraryWorker {
+    nonisolated let modelContainer: ModelContainer
+
+    init(modelContainer: ModelContainer) {
+        self.modelContainer = modelContainer
+    }
+
     func migrateLibrary() throws {
             let modelContext = freshContext()
             let positions = try modelContext.fetch(FetchDescriptor<ReadingPosition>())
@@ -65,7 +73,11 @@ import SwiftData
     func snapshot(previousIndices: [String: Int]? = nil) throws -> LibrarySnapshot {
         let context = freshContext()
         let subscriptions = try context.fetch(FetchDescriptor<Subscription>(sortBy: [SortDescriptor(\.created)]))
-        let all = try context.fetch(FetchDescriptor<Article>()).sorted { $0.key < $1.key }
+        // Materialize keys once instead of invoking SwiftData getters per comparison.
+        let all = try context.fetch(FetchDescriptor<Article>())
+            .map { (key: $0.key, article: $0) }
+            .sorted { $0.key < $1.key }
+            .map(\.article)
         var seen = Set<String>()
         let unique = all.filter { !$0.queued && seen.insert(ArticleIdentity.key(url: $0.url, fallback: $0.key)).inserted }
         let ordered = ReadingQueue.ordered(unique, isRead: { $0.read }, readPosition: { $0.readPosition }, queuePosition: { $0.queuePosition })
