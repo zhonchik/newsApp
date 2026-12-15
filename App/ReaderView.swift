@@ -6,6 +6,7 @@ struct ReaderView: View {
     @ObservedObject var library: LibraryContainer
     @Environment(\.scenePhase) private var phase
     @StateObject private var reader = ReaderState()
+    @State private var preview: ImagePreviewRequest?
     @State private var showSettings = false
     init(library: LibraryContainer) {
         self.library = library
@@ -56,7 +57,18 @@ struct ReaderView: View {
                     else { reader.saveHistory() }
                 }
         }
+        .disabled(preview != nil)
+        .accessibilityHidden(preview != nil)
+        .overlay {
+            if let preview {
+                ImagePreview(request: preview) { self.preview = nil }
+            }
+        }
         .tint(Color(red: 0.14, green: 0.54, blue: 0.51))
+    }
+    private func move(_ direction: Int) {
+        guard preview == nil else { return }
+        reader.move(direction)
     }
     private func retryStartup() {
         Task {
@@ -81,11 +93,11 @@ struct ReaderView: View {
             }, onFailure: { message in
                 reader.pageFailed(message)
                 Task { await library.open() }
-            }, reload: { await reader.reloadArticle() }, move: reader.move,
+            }, reload: { await reader.reloadArticle() }, move: move,
                scrollOffset: reader.scrollOffset,
-               onScroll: reader.recordScroll, openLink: reader.openLink)
-                .accessibilityAction(named: "Next article") { reader.move(1) }
-                .accessibilityAction(named: "Previous article") { reader.move(-1) }
+               onScroll: reader.recordScroll, openLink: reader.openLink, previewImage: { preview = $0 })
+                .accessibilityAction(named: "Next article") { move(1) }
+                .accessibilityAction(named: "Previous article") { move(-1) }
                 .overlay {
                     if let error = reader.articleError ?? library.error ?? reader.startupError.flatMap({ reader.feeds.hasArticles ? nil : $0 }) {
                         VStack {

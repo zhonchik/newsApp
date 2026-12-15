@@ -3,7 +3,6 @@ import ReaderContent
 #endif
 import SwiftUI
 import AVKit
-import ImageIO
 import WebKit
 import CoreText
 
@@ -20,6 +19,7 @@ struct NativeArticleView: View {
     var initialOffset: Double = 0
     var onScroll: (Double) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
+    var previewImage: (ImagePreviewRequest) -> Void = { _ in }
     var cache = MediaCache.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
@@ -119,9 +119,26 @@ struct NativeArticleView: View {
                 .overlay(alignment: .leading) { if style == .quote { Rectangle().fill(.tint).frame(width: 3) } }
                 .accessibilityAddTraits(style == .heading || style == .subheading ? .isHeader : [])
         case .image(let url, let alt, let link, let original):
-            if let link {
-                Link(destination: link) { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
-            } else { ArticlePhoto(url: url, alt: alt, originalSize: original, aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache) }
+            let photo = ArticlePhoto(url: url, alt: alt, originalSize: original,
+                                     aspectRatio: imageRatios[url] ?? 16 / 9, pixelWidth: imageWidth, cache: cache)
+            Group {
+                if let link { Link(destination: link) { photo } }
+                else { photo }
+            }
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    previewImage(ImagePreviewRequest(url: url, width: imageWidth, alt: alt))
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(width: 44, height: 44)
+                        .foregroundStyle(.white).background(.black.opacity(0.65), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Preview image")
+                .help("Preview image")
+                .padding(6)
+            }
         case .video(let url, let poster):
             ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
@@ -179,19 +196,7 @@ private struct ArticlePhoto: View {
                     loadedRequest = request
                     return
                 }
-                let entry = prepared.entry
-                let image = await Task.detached(priority: .utility) {
-                    guard let source = CGImageSourceCreateWithURL(entry.file as CFURL, nil) else { return nil as CGImage? }
-                    // Decode the selected cached file at its stored dimensions and apply EXIF orientation.
-                    let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-                    let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-                    let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
-                    guard max(width, height) > 0 else { return nil as CGImage? }
-                    let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                        kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
-                    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                }.value
+                let image = await prepared.entry.decodedImage()
                 guard !Task.isCancelled else { return }
                 bitmap = image; failed = image == nil
                 if image != nil { loadedRequest = request }

@@ -15,6 +15,7 @@ struct ArticleWebView {
     var initialOffset: Double = 0
     var onScroll: (Double, Bool) -> Void = { _, _ in }
     var openLink: (URL) -> Void = { _ in }
+    var previewImage: (ImagePreviewRequest) -> Void = { _ in }
 
     @AppStorage("lightText") private var lightText = "#202020"
     @AppStorage("lightBackground") private var lightBackground = "#FFFFFF"
@@ -33,7 +34,8 @@ struct ArticleWebView {
         config.setURLSchemeHandler(mediaHandler, forURLScheme: "reader-image")
         // Isolated app script: publisher scripts remain blocked by the document CSP.
         coordinator.initialOffset = initialOffset; coordinator.onScroll = onScroll; coordinator.openLink = openLink
-        for name in ["readerScroll", "readerLink"] {
+        coordinator.previewImage = previewImage
+        for name in ["readerScroll", "readerLink", "readerPreview"] {
             config.userContentController.add(coordinator, contentWorld: .defaultClient, name: name)
         }
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "cacheVideo")
@@ -65,6 +67,7 @@ struct ArticleWebView {
     }
     @MainActor func update(_ webView: ReaderWebView, coordinator: Coordinator) {
         coordinator.initialOffset = initialOffset; coordinator.onScroll = onScroll; coordinator.openLink = openLink
+        coordinator.previewImage = previewImage
         coordinator.move = move; coordinator.reload = reload; coordinator.onDisplay = onDisplay; coordinator.onFailure = onFailure; webView.move = move
         applyBackground(webView)
         guard let article else { return }
@@ -100,6 +103,7 @@ struct ArticleWebView {
         var initialOffset: Double = 0
         var onScroll: (Double, Bool) -> Void = { _, _ in }
         var openLink: (URL) -> Void = { _ in }
+        var previewImage: (ImagePreviewRequest) -> Void = { _ in }
         var move: (Int) -> Void
         var reload: () async -> Void
         var onDisplay: () -> Void
@@ -199,6 +203,11 @@ struct ArticleWebView {
                let key = value["key"] as? String, key == input?.article.key,
                let offset = value["offset"] as? Double {
                 onScroll(offset, value["flush"] as? Bool == true)
+            } else if message.name == "readerPreview", let value = message.body as? [String: String],
+                      let key = value["key"], key == input?.article.key,
+                      let raw = value["src"], let source = URL(string: raw),
+                      let request = MediaRequest.displayImageRequest(source) {
+                previewImage(ImagePreviewRequest(url: request.url, width: request.width, alt: value["alt"] ?? ""))
             } else if message.name == "readerLink", let value = message.body as? [String: Any],
                       let raw = value["url"] as? String, let url = URL(string: raw),
                       ["https", "http"].contains(url.scheme ?? "") {

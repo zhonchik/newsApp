@@ -207,6 +207,16 @@ actor MediaCache {
         directory.appendingPathComponent(original.lastPathComponent + "-w" + String(width))
     }
 
+    func previewImage(for url: URL, displayWidth: Int) async -> CGImage? {
+        if let original = try? await entry(for: url),
+           !Task.isCancelled, let image = await original.decodedImage() { return image }
+        // An offline reader may still have the inline copy after original eviction.
+        guard !Task.isCancelled, displayWidth > 0, let raw = MediaURL.resolve(url.absoluteString),
+              let copy = cachedEntry(renditionFile(for: mediaFile(raw), width: Self.imageWidth(Double(displayWidth))))
+        else { return nil }
+        return await copy.decodedImage()
+    }
+
     func displayImage(for url: URL, pixelWidth: Int) async throws -> Entry {
         try await preparedDisplayImage(for: url, pixelWidth: pixelWidth, needsFile: true).entry
     }
@@ -666,5 +676,22 @@ private final class MediaDownloadLimit: NSObject, URLSessionDownloadDelegate, @u
             rejected.withLock { $0 = true }
             downloadTask.cancel()
         }
+    }
+}
+
+extension MediaCache.Entry {
+    func decodedImage() async -> CGImage? {
+        await Task.detached(priority: .utility) { [file] in
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil as CGImage? }
+            // Decode the selected cached file at its stored dimensions and apply EXIF orientation.
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+            let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+            guard max(width, height) > 0 else { return nil as CGImage? }
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(width, height)]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }.value
     }
 }
