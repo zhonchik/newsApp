@@ -4,7 +4,19 @@ import SwiftData
 import ReaderContent
 @testable import ReaderRuntime
 
+private extension LibraryWorker {
+    func isRunningOnMainThread() -> Bool { Thread.isMainThread }
+}
+
 final class LibraryCacheTests: XCTestCase {
+    @MainActor func testWorkerLeavesMainThreadEvenWhenCreatedOnMainActor() async throws {
+        let worker = LibraryWorker(modelContainer: try makeContainer())
+        let onMainThread = await worker.isRunningOnMainThread()
+        XCTAssertFalse(onMainThread)
+        let snapshot = try await worker.snapshot()
+        XCTAssertTrue(snapshot.articles.isEmpty)
+    }
+
     @MainActor func testInitialSnapshotSeesExistingLibraryWithoutQueryNotification() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
