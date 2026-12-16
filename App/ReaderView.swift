@@ -41,10 +41,9 @@ struct ReaderView: View {
                 } message: { Text(reader.linkError ?? "") }
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
                 #elseif os(macOS)
-                .toolbarBackground(.ultraThinMaterial, for: .windowToolbar)
+                .toolbarBackground(.hidden, for: .windowToolbar)
                 #endif
                 .sheet(isPresented: $showSettings, onDismiss: { Task { await reader.settingsClosed() } }) {
                     if let container = library.container { SettingsView().modelContainer(container) }
@@ -78,7 +77,7 @@ struct ReaderView: View {
                 ImagePreview(request: preview) { self.preview = nil }
             }
         }
-        .tint(Color(red: 0.14, green: 0.54, blue: 0.51))
+        .tint(Color(red: 205 / 255.0, green: 134 / 255.0, blue: 86 / 255.0))
     }
     private func move(_ direction: Int) {
         guard preview == nil else { return }
