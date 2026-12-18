@@ -39,7 +39,7 @@ Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtraction
 
 ## P5. Responsive reading and user controls
 
-- Keep the reader toolbar background transparent over the selected theme background, following the user’s request for greater transparency. Use a soft orange accent for buttons and the app icon background, retaining the cream icon emblem. Extend the article viewport to the bottom of the screen in both renderers. This follows the user’s toolbar and article-area layout request.
+- Keep the reader toolbar background transparent over the selected theme background, following the user’s request for greater transparency. Use a richer warm orange accent (#E87932), following the user’s request for more orange, for buttons and the app icon background, retaining the cream icon emblem. Extend the article viewport to the bottom of the screen in both renderers. This follows the user’s toolbar and article-area layout request.
 
 - Use Apple’s default system typeface (SF Pro on iOS, iPadOS, and macOS) across native and web article content, including captions, headings, and tables, regardless of subscription type. Preserve semantic emphasis and heading sizes. The user chose this family to support an actual 350 weight in dark mode.
 - Apply the reader’s regular text weight throughout each article, including captions, metadata, and links. Request weight 350 in dark mode and 400 in light mode or with Increased Contrast. Headings and explicit emphasis keep their semantic styling.

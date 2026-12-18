@@ -77,7 +77,7 @@ struct ReaderView: View {
                 ImagePreview(request: preview) { self.preview = nil }
             }
         }
-        .tint(Color(red: 205 / 255.0, green: 134 / 255.0, blue: 86 / 255.0))
+        .tint(Color(red: 232 / 255.0, green: 121 / 255.0, blue: 50 / 255.0))
     }
     private func move(_ direction: Int) {
         guard preview == nil else { return }
