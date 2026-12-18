@@ -5,6 +5,9 @@ import os
 struct ReaderView: View {
     @ObservedObject var library: LibraryContainer
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("lightBackground") private var lightBackground = "#FFFFFF"
+    @AppStorage("darkBackground") private var darkBackground = "#181818"
     @StateObject private var reader = ReaderState()
     @State private var preview: ImagePreviewRequest?
     @State private var showSettings = false
@@ -15,10 +18,18 @@ struct ReaderView: View {
     private var visibleDocument: ReaderDocument? {
         reader.document ?? (reader.starting ? library.launchDocument : nil)
     }
+    private var readerBackground: Color {
+        let hex = ReaderPalette.valid(colorScheme == .dark ? darkBackground : lightBackground,
+                                      fallback: colorScheme == .dark ? "#181818" : "#FFFFFF")
+        let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
     var body: some View {
         NavigationStack {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(readerBackground.ignoresSafeArea())
                 .task {
                     await reader.restoreHistory(library: library)
                     await library.restore()
@@ -30,7 +41,9 @@ struct ReaderView: View {
                 } message: { Text(reader.linkError ?? "") }
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                #elseif os(macOS)
+                .toolbarBackground(.hidden, for: .windowToolbar)
                 #endif
                 .sheet(isPresented: $showSettings, onDismiss: { Task { await reader.settingsClosed() } }) {
                     if let container = library.container { SettingsView().modelContainer(container) }
@@ -64,7 +77,7 @@ struct ReaderView: View {
                 ImagePreview(request: preview) { self.preview = nil }
             }
         }
-        .tint(Color(red: 0.14, green: 0.54, blue: 0.51))
+        .tint(Color(red: 232 / 255.0, green: 121 / 255.0, blue: 50 / 255.0))
     }
     private func move(_ direction: Int) {
         guard preview == nil else { return }
@@ -96,6 +109,7 @@ struct ReaderView: View {
             }, reload: { await reader.reloadArticle() }, move: move,
                scrollOffset: reader.scrollOffset,
                onScroll: reader.recordScroll, openLink: reader.openLink, previewImage: { preview = $0 })
+                .ignoresSafeArea(.container, edges: .bottom)
                 .accessibilityAction(named: "Next article") { move(1) }
                 .accessibilityAction(named: "Previous article") { move(-1) }
                 .overlay {

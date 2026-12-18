@@ -48,7 +48,7 @@ actor FeedService {
                 let video = try VideoPreview.telegram(post, url: "https://t.me/" + id)
                 guard !text.isEmpty || !video.isEmpty else { return nil }
                 guard !id.isEmpty, let date = Self.date(try post.select("time").attr("datetime")) else { return nil }
-                return RemoteArticle(id: id, title: text.isEmpty ? "Telegram video" : String(text.prefix(100)), url: "https://t.me/" + id, text: text, published: date, html: message.html + (try Self.telegramImages(post)) + video)
+                return RemoteArticle(id: id, title: text.isEmpty ? "Telegram video" : String(text.prefix(100)), url: "https://t.me/" + id, text: text, published: date, html: (try Self.telegramImages(post)) + message.html + video)
             }
         }
         let data = try await fetch(address)
@@ -67,7 +67,7 @@ actor FeedService {
             let document = try SwiftSoup.parse(page, url)
             guard let post = try document.select(".tgme_widget_message").first() else { throw URLError(.cannotParseResponse) }
             let message = try TelegramContent.message(in: post)
-            let html = message.html + (try Self.telegramImages(post)) + (try VideoPreview.telegram(post, url: url))
+            let html = (try Self.telegramImages(post)) + message.html + (try VideoPreview.telegram(post, url: url))
             guard !html.isEmpty else { throw URLError(.cannotParseResponse) }
             return (title.isEmpty ? "Linked article" : title, html)
         }
