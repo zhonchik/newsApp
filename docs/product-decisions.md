@@ -5,7 +5,7 @@ This record describes supported behavior inferred from the current code, regress
 ## P1. One persistent reading queue
 
 - Combine RSS, Atom, and public Telegram subscriptions into one queue. The library starts empty and the reader presents one article at a time.
-- Put read history first, ordered by first opening, followed by unread stories in persisted queue order. Append new arrivals and order each incoming refresh batch oldest first across feeds. Existing batches keep their positions. Opening a queue article marks it as read. The unread count reflects the loaded queue independently of article rendering, and **Go to first unread** jumps to its first unread entry.
+- Put read history first, ordered by first opening, followed by unread stories in persisted queue order. Append new arrivals and order each incoming refresh batch oldest first across feeds. Existing batches keep their positions. Opening a queue article marks it as read. The unread count reflects the loaded queue independently of article rendering, and **Go to first unread** jumps to its first unread entry; when none remain, the button opens the last article in queue order and is labeled **Go to last article**. Disable it only for an empty queue. This fallback follows the user’s request.
 - A story keeps its identity across subscription deletion and re-addition. Tracking parameters alone do not make a second story. Meaningful query parameters can distinguish stories.
 
 Evidence: [ReaderState](../App/ReaderState.swift), [LibraryWorker](../App/LibraryWorker.swift), [ReadHistoryTests](../Tests/ReaderContentTests/ReadHistoryTests.swift), [QueueAndRefreshTests](../Tests/ReaderContentTests/QueueAndRefreshTests.swift), and commits `e8efda8` and `de541d1`.

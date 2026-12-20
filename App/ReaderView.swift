@@ -169,9 +169,9 @@ private struct FirstUnreadButton: View {
 
     var body: some View {
         Button {
-            if let key = feeds.snapshot.firstUnread { select(key) }
-        } label: { Label("Go to first unread", systemImage: "forward.end.fill") }
-        .disabled(feeds.unreadCount == 0)
+            if let key = feeds.snapshot.firstUnread ?? feeds.snapshot.articles.last?.key { select(key) }
+        } label: { Label(feeds.snapshot.firstUnread == nil ? "Go to last article" : "Go to first unread", systemImage: "forward.end.fill") }
+        .disabled(!feeds.hasArticles)
     }
 }
 
