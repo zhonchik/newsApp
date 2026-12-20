@@ -139,6 +139,7 @@ struct NativeArticleView: View {
                 .help("Preview image")
                 .padding(6)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         case .video(let url, let poster):
             ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
