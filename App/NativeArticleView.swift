@@ -177,6 +177,7 @@ private struct ArticlePhoto: View {
                     Link(alt.isEmpty ? "Open image" : alt, destination: url)
                 } else { ProgressView() }
             }
+        .frame(maxWidth: bitmap.map { CGFloat($0.width) } ?? .infinity)
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
         .onGeometryChange(for: Bool.self) { geometry in
             guard let viewport = geometry.bounds(of: .scrollView) else { return false }

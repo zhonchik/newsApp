@@ -106,13 +106,13 @@ struct ReaderPage: Sendable {
         <style>
         \(ReaderAppearance.stylesheet(input.palette))
         body { margin:0 auto; padding:0 24px 24px; max-width:680px; overflow-wrap:anywhere; }
-        /* Fill the reader column even when publisher HTML supplies small dimensions. */
-        img { display:block; width:100%; max-width:100%; height:auto; border-radius:6px; }
-        img[data-reader-original] { width:100%; height:auto; }
+        /* Fit large photos to the column without enlarging small originals. */
+        img { display:block; width:auto; max-width:100%; height:auto; border-radius:6px; }
+        img[data-reader-original] { width:auto; height:auto; }
         video, iframe { display:block; width:100%; height:auto; aspect-ratio:16/9; border:0; background:#181818; object-fit:contain; }
         /* Reserve space while loading, then use the photo’s intrinsic proportions. */
         img:not([width][height]) { aspect-ratio:auto 16/9; }
-        .reader-photo { display:block; position:relative; }
+        .reader-photo { display:block; width:fit-content; max-width:100%; position:relative; }
         .reader-photo > button { position:absolute; top:6px; right:6px; width:44px; height:44px; cursor:pointer;
           appearance:none; border:0; border-radius:50%; background:rgba(0,0,0,.65); color:white; }
         .reader-photo > button::before, .reader-photo > button::after { content:""; position:absolute;
