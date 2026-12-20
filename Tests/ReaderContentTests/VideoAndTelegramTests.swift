@@ -12,6 +12,35 @@ final class VideoAndTelegramTests: XCTestCase {
         XCTAssertEqual(message.text, "Hello Hello")
         XCTAssertEqual(message.html.components(separatedBy: "<b>").count - 1, 1)
     }
+    func testForwardedSourceIsPreservedOnceAndSanitized() throws {
+        let post = try SwiftSoup.parse("""
+        <div class="tgme_widget_message_forwarded_from">Forwarded from <a href="https://source.example/post/7" onclick="evil()">Example &amp; News</a></div>
+        <div class="tgme_widget_message_forwarded_from">Forwarded from duplicate</div>
+        <div class="tgme_widget_message_text"><b>Story</b></div>
+        """)
+        let message = try TelegramContent.message(in: post)
+        XCTAssertEqual(message.text, "Story")
+        let html = try ReaderContent.html(body: message.html, feed: "", baseURL: "https://reader.example/story")
+        let document = try SwiftSoup.parse(html)
+        XCTAssertEqual(try document.select("p").first()?.text(), "Forwarded from Example & News")
+        XCTAssertEqual(try document.select("a").attr("href"), "https://source.example/post/7")
+        XCTAssertFalse(html.contains("duplicate"))
+        XCTAssertFalse(html.contains("onclick"))
+        XCTAssertTrue(html.contains("<b>Story</b>"))
+    }
+
+    func testForwardedPrivateSourceAndUnsafeLinksRemainPlainTextWithoutMessageBody() throws {
+        for source in ["Private author", "<a href='javascript:evil()'>Private author</a>"] {
+            let post = try SwiftSoup.parse("<div class='tgme_widget_message_forwarded_from'>Forwarded from \(source)</div><video></video>")
+            let message = try TelegramContent.message(in: post)
+            let document = try SwiftSoup.parse(message.html)
+            XCTAssertEqual(message.text, "")
+            XCTAssertEqual(try document.text(), "Forwarded from Private author")
+            XCTAssertTrue(try document.select("a").isEmpty())
+        }
+        XCTAssertEqual(try TelegramContent.message(in: SwiftSoup.parse("<video></video>")).html, "")
+    }
+
     func testYouTubeURLFormsAndUntrustedHosts() {
         for url in ["https://youtu.be/abcdefghijk?t=3", "https://www.youtube.com/watch?v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://www.youtube-nocookie.com/embed/abcdefghijk"] {
             XCTAssertEqual(VideoPreview.youtubeID(url), "abcdefghijk")

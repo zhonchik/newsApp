@@ -5,8 +5,26 @@ public enum TelegramContent {
     /// Telegram may include desktop/mobile copies. Keep one complete body,
     /// without deleting intentional repetitions inside the message itself.
     public static func message(in post: Element) throws -> (text: String, html: String) {
-        guard let body = try post.select(".tgme_widget_message_text").first() else { return ("", "") }
-        return (try body.text(), try body.html())
+        let body = try post.select(".tgme_widget_message_text").first()
+        return (try body?.text() ?? "", try forwardedAttribution(in: post) + (body?.html() ?? ""))
+    }
+
+    /// Forwarding metadata belongs to the post, not its text or generated title.
+    private static func forwardedAttribution(in post: Element) throws -> String {
+        guard let header = try post.select(".tgme_widget_message_forwarded_from").first() else { return "" }
+        let label = try header.text().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return "" }
+        let paragraph = Element(try Tag.valueOf("p"), "")
+        if let source = try header.select("a[href]").first(),
+           let url = URL(string: try source.absUrl("href")),
+           ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            let link = Element(try Tag.valueOf("a"), "")
+            try link.attr("href", url.absoluteString).text(label)
+            try paragraph.appendChild(link)
+        } else {
+            try paragraph.text(label)
+        }
+        return try paragraph.outerHtml()
     }
 }
 
