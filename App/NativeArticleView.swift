@@ -61,7 +61,7 @@ struct NativeArticleView: View {
         let typography = self.typography
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .omitted))")
+                Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .shortened))")
                     .font(typography.caption)
                 if !ContentRules.isTelegram(article.url) {
                     Text(displayTitle ?? article.title)
