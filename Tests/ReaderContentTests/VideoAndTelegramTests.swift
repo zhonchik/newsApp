@@ -3,6 +3,23 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testTelegramDuplicateVideoSourcesProduceOnePlayerPerClip() throws {
+        let post = try SwiftSoup.parse("""
+        <video muted autoplay src="https://media.example/one.mp4" poster="https://media.example/poster.jpg"></video>
+        <video><source src="https://media.example/one.mp4"></video>
+        <video src="https://media.example/two.mp4"></video>
+        """)
+        let html = try VideoPreview.telegram(post, url: "https://posts.example/123")
+        let document = try SwiftSoup.parse(html)
+        let videos = try document.select("video")
+        XCTAssertEqual(videos.size(), 2)
+        XCTAssertEqual(try videos.array().map { try $0.attr("src") },
+                       ["https://media.example/one.mp4", "https://media.example/two.mp4"])
+        XCTAssertFalse(html.contains("muted"))
+        XCTAssertFalse(html.contains("autoplay"))
+        XCTAssertEqual(try videos.first()?.attr("poster"), "https://media.example/poster.jpg")
+    }
+
     func testPinNotificationRequiresBothTextAndAnotherKnownArticle() {
         let known = ArticleIdentity.key(url: "https://example.org/posts/1")
         func skipped(_ text: String, _ html: String, url: String = "https://example.org/posts/2") -> Bool {

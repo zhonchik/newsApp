@@ -72,11 +72,14 @@ public enum VideoPreview {
     }
     public static func telegram(_ post: Element, url: String) throws -> String {
         var cards = ""
+        var seenSources = Set<String>()
         for video in try post.select("video") {
             var poster = try video.attr("poster")
             if poster.isEmpty, let container = video.parent() { poster = try backgroundPoster(container) }
             let source = try video.attr("src").isEmpty ? video.select("source[src]").first()?.attr("src") ?? "" : video.attr("src")
             if URL(string: source)?.scheme == "https" {
+                // Public previews may repeat the same media for different layouts.
+                guard seenSources.insert(source).inserted else { continue }
                 cards += "<figure><video controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
             } else { cards += card(url: url, poster: poster, label: "Watch video on Telegram") }
         }

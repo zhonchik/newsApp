@@ -233,6 +233,7 @@ private struct ArticleVideo: View {
             guard playing else { return }
             let local = await cache.cachedFile(for: url)
             guard !Task.isCancelled else { return }
+            ReaderAudio.preparePlayback(activate: true)
             let video = AVPlayer(url: local ?? url)
             player = video; video.play()
             if local == nil { _ = try? await cache.entry(for: url) }
@@ -285,3 +286,18 @@ extension EmbeddedYouTube: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 #endif
+
+/// Media playback should remain audible when the iOS silent switch is enabled.
+enum ReaderAudio {
+    static func preparePlayback(activate: Bool = false) {
+        #if os(iOS)
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            if activate { try session.setActive(true) }
+        } catch {
+            NSLog("Could not configure reader playback audio: %@", error.localizedDescription)
+        }
+        #endif
+    }
+}
