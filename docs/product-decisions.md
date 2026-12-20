@@ -20,6 +20,8 @@ Evidence: [ReaderState](../App/ReaderState.swift), [ReaderHistoryTests](../Tests
 
 ## P3. Subscription settings and automatic updates
 
+- On Telegram import, skip items whose message text contains the word “pinned” (case-insensitive) and whose HTML links to another article already known to the library, including earlier items imported in the same chronological batch. Both conditions are required, as explicitly requested by the user. Match links using normal article identity rules; leave RSS/Atom imports and previously saved records intact.
+
 - List subscriptions alphabetically. Use dedicated screens for creation and editing. An existing subscription's name can change. Its type and address are displayed as read-only fields. Confirm deletion and retain saved articles.
 - Pausing a subscription keeps its existing stories visible and continues collecting a hidden backlog. Resuming appends the backlog to the queue. Each subscription can hide user-entered repeated phrases in its reader presentation.
 - Refresh automatically on startup, foreground activation, every five minutes while active, and when advancing past the end of the queue. Regular triggers share a one-minute cooldown. Keep the current selection during refresh. A successful refresh with zero arrivals is a success. Optional media prefetch failures leave a successful feed refresh successful.

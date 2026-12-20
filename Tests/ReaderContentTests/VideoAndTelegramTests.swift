@@ -3,6 +3,20 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testPinNotificationRequiresBothTextAndAnotherKnownArticle() {
+        let known = ArticleIdentity.key(url: "https://example.org/posts/1")
+        func skipped(_ text: String, _ html: String, url: String = "https://example.org/posts/2") -> Bool {
+            TelegramContent.isPinNotification(text: text, html: html, url: url, isKnownArticle: { $0 == known })
+        }
+        XCTAssertTrue(skipped("Channel PINNED a message", "<a href='/posts/1?utm_source=feed#part'>Story</a>"))
+        XCTAssertFalse(skipped("A new story", "<a href='/posts/1'>Story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='/posts/3'>Unknown story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<p>No link</p>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='/posts/1'>Self</a>", url: known))
+        XCTAssertFalse(skipped("Unpinned a message", "<a href='/posts/1'>Story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='javascript:alert(1)'>Story</a>"))
+    }
+
     func testTelegramSelectsOneCopyButPreservesIntentionalRepetition() throws {
         let post = try SwiftSoup.parse("""
         <div class="tgme_widget_message_text"><b>Hello</b><br>Hello</div>

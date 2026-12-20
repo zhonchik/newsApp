@@ -2,6 +2,21 @@ import Foundation
 import SwiftSoup
 
 public enum TelegramContent {
+    /// User-selected heuristic: both a pin mention and a link to another saved story.
+    public static func isPinNotification(text: String, html: String, url: String,
+                                         isKnownArticle: (String) -> Bool) -> Bool {
+        guard text.range(of: #"\bpinned\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
+              let document = try? SwiftSoup.parse(html, url),
+              let links = try? document.select("a[href]") else { return false }
+        let ownKey = ArticleIdentity.key(url: url)
+        return links.contains { link in
+            guard let target = try? link.absUrl("href"), let parsed = URL(string: target),
+                  ["https", "http"].contains(parsed.scheme?.lowercased() ?? "") else { return false }
+            let key = ArticleIdentity.key(url: target)
+            return !key.isEmpty && key != ownKey && isKnownArticle(key)
+        }
+    }
+
     /// Telegram may include desktop/mobile copies. Keep one complete body,
     /// without deleting intentional repetitions inside the message itself.
     public static func message(in post: Element) throws -> (text: String, html: String) {

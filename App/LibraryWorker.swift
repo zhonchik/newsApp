@@ -175,6 +175,9 @@ actor LibraryWorker {
         var needsPrefetch = Set<String>()
         for item in items.sorted(by: { ($0.published, $0.id) < ($1.published, $1.id) }) {
             let key = ArticleIdentity.key(url: item.url, fallback: subscription.address + ":" + item.id)
+            if subscription.kind == "telegram",
+               TelegramContent.isPinNotification(text: item.text, html: item.html, url: item.url,
+                                                  isKnownArticle: { known[$0] != nil }) { continue }
             let article: Article
             if let existing = known[key] {
                 article = existing

@@ -9,6 +9,29 @@ private extension LibraryWorker {
 }
 
 final class LibraryCacheTests: XCTestCase {
+    @MainActor func testPinNotificationsAreSkippedOnlyForTelegramImports() async throws {
+        for kind in ["telegram", "rss"] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let cache = MediaCache(directory: root)
+            let container = try makeContainer()
+            let context = ModelContext(container)
+            let subscription = Subscription(name: "Example", address: "https://example.org/feed", kind: kind)
+            context.insert(subscription)
+            try context.save()
+            let worker = LibraryWorker(modelContainer: container)
+            let original = RemoteArticle(id: "1", title: "Story", url: "https://example.org/1", text: "Story", published: Date(timeIntervalSince1970: 1), html: "<p>Story</p>")
+            let notice = RemoteArticle(id: "2", title: "Pinned", url: "https://example.org/2", text: "Pinned a message", published: Date(timeIntervalSince1970: 2), html: "<a href='/1'>Story</a>")
+            let imported = try await worker.importItems([notice, original], subscriptionID: subscription.id, cache: cache)
+            XCTAssertEqual(imported.count, kind == "telegram" ? 1 : 2)
+            // Repeated import also uses the saved article without adding a notification.
+            _ = try await worker.importItems([notice], subscriptionID: subscription.id, cache: cache)
+            let snapshot = try await worker.snapshot()
+            XCTAssertEqual(snapshot.articles.count, kind == "telegram" ? 1 : 2)
+            XCTAssertTrue(snapshot.articles.contains { $0.url == original.url })
+        }
+    }
+
     @MainActor func testWorkerLeavesMainThreadEvenWhenCreatedOnMainActor() async throws {
         let worker = LibraryWorker(modelContainer: try makeContainer())
         let onMainThread = await worker.isRunningOnMainThread()
