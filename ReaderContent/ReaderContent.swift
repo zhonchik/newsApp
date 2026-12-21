@@ -11,6 +11,19 @@ public enum ReaderContent {
         let primary = telegram && body.isEmpty ? feed : body
         let document = try SwiftSoup.parse(primary, baseURL)
         try ContentRules.clean(document, hiddenText: hiddenText)
+        if telegram {
+            var videos = Set<String>()
+            for video in try document.select("video") {
+                let raw = try video.attr("src").isEmpty ? video.select("source[src]").first()?.attr("src") ?? "" : video.attr("src")
+                guard let source = MediaURL.resolve(raw, baseURL: baseURL), !videos.insert(source).inserted else { continue }
+                // Older saved extracts contain one generated figure per preview copy.
+                if let figure = video.parent(), figure.tagName() == "figure",
+                   figure.children().array().allSatisfy({ ["video", "figcaption"].contains($0.tagName()) }),
+                   try figure.select("video").size() == 1 {
+                    try figure.remove()
+                } else { try video.remove() }
+            }
+        }
         let fallback = try SwiftSoup.parse(telegram || feed == body ? "" : feed, baseURL)
         try ContentRules.clean(fallback, hiddenText: hiddenText)
         // Resolve publisher-provided alternatives before sanitization drops srcset.

@@ -215,17 +215,40 @@ private struct ArticleVideo: View {
     var cache = MediaCache.shared
     @State private var player: AVPlayer?
     @State private var playing = false
+    @State private var usingCachedFile = false
+    @State private var playbackFailed = false
     var body: some View {
         Group {
-            if let player { VideoPlayer(player: player) }
+            if let player, let item = player.currentItem {
+                VideoPlayer(player: player)
+                    .onAppear { player.play() }
+                    .onReceive(item.publisher(for: \.status)) { status in
+                        guard status == .failed else { return }
+                        if usingCachedFile {
+                            usingCachedFile = false
+                            self.player = AVPlayer(url: url)
+                            self.player?.play()
+                        } else {
+                            player.pause()
+                            self.player = nil
+                            playing = false
+                            playbackFailed = true
+                        }
+                    }
+            }
             else {
-                Button { playing = true } label: {
+                Button { playbackFailed = false; playing = true } label: {
                     ZStack {
                         Color.black
                         if let poster { ArticlePhoto(url: poster, alt: "Video poster", pixelWidth: pixelWidth, cache: cache) }
                         Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
                     }
-                }.buttonStyle(.plain).accessibilityLabel("Play video")
+                }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
+                if playbackFailed {
+                    Text("Video could not play. Retry or reload the article to refresh its media link.")
+                        .font(.caption)
+                    Link("Open original video", destination: url)
+                }
                 .highPriorityGesture(DragGesture(minimumDistance: 10))
             }
         }.aspectRatio(16/9, contentMode: .fit)
@@ -234,8 +257,9 @@ private struct ArticleVideo: View {
             let local = await cache.cachedFile(for: url)
             guard !Task.isCancelled else { return }
             ReaderAudio.preparePlayback(activate: true)
+            usingCachedFile = local != nil
             let video = AVPlayer(url: local ?? url)
-            player = video; video.play()
+            player = video
             if local == nil { _ = try? await cache.entry(for: url) }
         }
         .onDisappear { player?.pause() }

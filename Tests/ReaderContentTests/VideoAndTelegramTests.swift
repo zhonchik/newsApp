@@ -3,6 +3,20 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testSavedTelegramDuplicatePlayersAreCollapsedWithoutReload() throws {
+        let figure = "<figure><video src='https://media.example/clip.mp4'></video><figcaption>Open source</figcaption></figure>"
+        let saved = figure + figure + "<p>Message</p>"
+        for (body, feed) in [(saved, ""), ("", saved)] {
+            let html = try ReaderContent.html(body: body, feed: feed, baseURL: "https://t.me/example/1")
+            let doc = try SwiftSoup.parse(html)
+            XCTAssertEqual(try doc.select("video").size(), 1)
+            XCTAssertEqual(try doc.select("figcaption").size(), 1)
+            XCTAssertTrue(try doc.text().contains("Message"))
+        }
+        let rss = try ReaderContent.html(body: saved, feed: "", baseURL: "https://publisher.example/story")
+        XCTAssertEqual(try SwiftSoup.parse(rss).select("video").size(), 2)
+    }
+
     func testTelegramDuplicateVideoSourcesProduceOnePlayerPerClip() throws {
         let post = try SwiftSoup.parse("""
         <video muted autoplay src="https://media.example/one.mp4" poster="https://media.example/poster.jpg"></video>
