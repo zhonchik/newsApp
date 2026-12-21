@@ -61,7 +61,7 @@ struct NativeArticleView: View {
         let typography = self.typography
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .omitted))")
+                Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .shortened))")
                     .font(typography.caption)
                 if !ContentRules.isTelegram(article.url) {
                     Text(displayTitle ?? article.title)
@@ -139,6 +139,7 @@ struct NativeArticleView: View {
                 .help("Preview image")
                 .padding(6)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
         case .video(let url, let poster):
             ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
@@ -177,6 +178,7 @@ private struct ArticlePhoto: View {
                     Link(alt.isEmpty ? "Open image" : alt, destination: url)
                 } else { ProgressView() }
             }
+        .frame(maxWidth: bitmap.map { CGFloat($0.width) } ?? .infinity)
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
         .onGeometryChange(for: Bool.self) { geometry in
             guard let viewport = geometry.bounds(of: .scrollView) else { return false }
@@ -213,26 +215,51 @@ private struct ArticleVideo: View {
     var cache = MediaCache.shared
     @State private var player: AVPlayer?
     @State private var playing = false
+    @State private var usingCachedFile = false
+    @State private var playbackFailed = false
     var body: some View {
         Group {
-            if let player { VideoPlayer(player: player) }
+            if let player, let item = player.currentItem {
+                VideoPlayer(player: player)
+                    .onAppear { player.play() }
+                    .onReceive(item.publisher(for: \.status)) { status in
+                        guard status == .failed else { return }
+                        if usingCachedFile {
+                            usingCachedFile = false
+                            self.player = AVPlayer(url: url)
+                            self.player?.play()
+                        } else {
+                            player.pause()
+                            self.player = nil
+                            playing = false
+                            playbackFailed = true
+                        }
+                    }
+            }
             else {
-                Button { playing = true } label: {
+                Button { playbackFailed = false; playing = true } label: {
                     ZStack {
                         Color.black
                         if let poster { ArticlePhoto(url: poster, alt: "Video poster", pixelWidth: pixelWidth, cache: cache) }
                         Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
                     }
-                }.buttonStyle(.plain).accessibilityLabel("Play video")
+                }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
                 .highPriorityGesture(DragGesture(minimumDistance: 10))
+                if playbackFailed {
+                    Text("Video could not play. Retry or reload the article to refresh its media link.")
+                        .font(.caption)
+                    Link("Open original video", destination: url)
+                }
             }
         }.aspectRatio(16/9, contentMode: .fit)
         .task(id: playing) {
             guard playing else { return }
             let local = await cache.cachedFile(for: url)
             guard !Task.isCancelled else { return }
+            ReaderAudio.preparePlayback(activate: true)
+            usingCachedFile = local != nil
             let video = AVPlayer(url: local ?? url)
-            player = video; video.play()
+            player = video
             if local == nil { _ = try? await cache.entry(for: url) }
         }
         .onDisappear { player?.pause() }
@@ -283,3 +310,18 @@ extension EmbeddedYouTube: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 #endif
+
+/// Media playback should remain audible when the iOS silent switch is enabled.
+enum ReaderAudio {
+    static func preparePlayback(activate: Bool = false) {
+        #if os(iOS)
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            if activate { try session.setActive(true) }
+        } catch {
+            NSLog("Could not configure reader playback audio: %@", error.localizedDescription)
+        }
+        #endif
+    }
+}

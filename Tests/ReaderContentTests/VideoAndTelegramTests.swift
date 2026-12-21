@@ -3,6 +3,51 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testSavedTelegramDuplicatePlayersAreCollapsedWithoutReload() throws {
+        let figure = "<figure><video src='https://media.example/clip.mp4'></video><figcaption>Open source</figcaption></figure>"
+        let saved = figure + figure + "<p>Message</p>"
+        for (body, feed) in [(saved, ""), ("", saved)] {
+            let html = try ReaderContent.html(body: body, feed: feed, baseURL: "https://t.me/example/1")
+            let doc = try SwiftSoup.parse(html)
+            XCTAssertEqual(try doc.select("video").size(), 1)
+            XCTAssertEqual(try doc.select("figcaption").size(), 1)
+            XCTAssertTrue(try doc.text().contains("Message"))
+        }
+        let rss = try ReaderContent.html(body: saved, feed: "", baseURL: "https://publisher.example/story")
+        XCTAssertEqual(try SwiftSoup.parse(rss).select("video").size(), 2)
+    }
+
+    func testTelegramDuplicateVideoSourcesProduceOnePlayerPerClip() throws {
+        let post = try SwiftSoup.parse("""
+        <video muted autoplay src="https://media.example/one.mp4" poster="https://media.example/poster.jpg"></video>
+        <video><source src="https://media.example/one.mp4"></video>
+        <video src="https://media.example/two.mp4"></video>
+        """)
+        let html = try VideoPreview.telegram(post, url: "https://posts.example/123")
+        let document = try SwiftSoup.parse(html)
+        let videos = try document.select("video")
+        XCTAssertEqual(videos.size(), 2)
+        XCTAssertEqual(try videos.array().map { try $0.attr("src") },
+                       ["https://media.example/one.mp4", "https://media.example/two.mp4"])
+        XCTAssertFalse(html.contains("muted"))
+        XCTAssertFalse(html.contains("autoplay"))
+        XCTAssertEqual(try videos.first()?.attr("poster"), "https://media.example/poster.jpg")
+    }
+
+    func testPinNotificationRequiresBothTextAndAnotherKnownArticle() {
+        let known = ArticleIdentity.key(url: "https://example.org/posts/1")
+        func skipped(_ text: String, _ html: String, url: String = "https://example.org/posts/2") -> Bool {
+            TelegramContent.isPinNotification(text: text, html: html, url: url, isKnownArticle: { $0 == known })
+        }
+        XCTAssertTrue(skipped("Channel PINNED a message", "<a href='/posts/1?utm_source=feed#part'>Story</a>"))
+        XCTAssertFalse(skipped("A new story", "<a href='/posts/1'>Story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='/posts/3'>Unknown story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<p>No link</p>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='/posts/1'>Self</a>", url: known))
+        XCTAssertFalse(skipped("Unpinned a message", "<a href='/posts/1'>Story</a>"))
+        XCTAssertFalse(skipped("Pinned a message", "<a href='javascript:alert(1)'>Story</a>"))
+    }
+
     func testTelegramSelectsOneCopyButPreservesIntentionalRepetition() throws {
         let post = try SwiftSoup.parse("""
         <div class="tgme_widget_message_text"><b>Hello</b><br>Hello</div>
@@ -12,6 +57,35 @@ final class VideoAndTelegramTests: XCTestCase {
         XCTAssertEqual(message.text, "Hello Hello")
         XCTAssertEqual(message.html.components(separatedBy: "<b>").count - 1, 1)
     }
+    func testForwardedSourceIsPreservedOnceAndSanitized() throws {
+        let post = try SwiftSoup.parse("""
+        <div class="tgme_widget_message_forwarded_from">Forwarded from <a href="https://source.example/post/7" onclick="evil()">Example &amp; News</a></div>
+        <div class="tgme_widget_message_forwarded_from">Forwarded from duplicate</div>
+        <div class="tgme_widget_message_text"><b>Story</b></div>
+        """)
+        let message = try TelegramContent.message(in: post)
+        XCTAssertEqual(message.text, "Story")
+        let html = try ReaderContent.html(body: message.html, feed: "", baseURL: "https://reader.example/story")
+        let document = try SwiftSoup.parse(html)
+        XCTAssertEqual(try document.select("p").first()?.text(), "Forwarded from Example & News")
+        XCTAssertEqual(try document.select("a").attr("href"), "https://source.example/post/7")
+        XCTAssertFalse(html.contains("duplicate"))
+        XCTAssertFalse(html.contains("onclick"))
+        XCTAssertTrue(html.contains("<b>Story</b>"))
+    }
+
+    func testForwardedPrivateSourceAndUnsafeLinksRemainPlainTextWithoutMessageBody() throws {
+        for source in ["Private author", "<a href='javascript:evil()'>Private author</a>"] {
+            let post = try SwiftSoup.parse("<div class='tgme_widget_message_forwarded_from'>Forwarded from \(source)</div><video></video>")
+            let message = try TelegramContent.message(in: post)
+            let document = try SwiftSoup.parse(message.html)
+            XCTAssertEqual(message.text, "")
+            XCTAssertEqual(try document.text(), "Forwarded from Private author")
+            XCTAssertTrue(try document.select("a").isEmpty())
+        }
+        XCTAssertEqual(try TelegramContent.message(in: SwiftSoup.parse("<video></video>")).html, "")
+    }
+
     func testYouTubeURLFormsAndUntrustedHosts() {
         for url in ["https://youtu.be/abcdefghijk?t=3", "https://www.youtube.com/watch?v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://www.youtube-nocookie.com/embed/abcdefghijk"] {
             XCTAssertEqual(VideoPreview.youtubeID(url), "abcdefghijk")

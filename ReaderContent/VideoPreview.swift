@@ -2,11 +2,44 @@ import Foundation
 import SwiftSoup
 
 public enum TelegramContent {
+    /// User-selected heuristic: both a pin mention and a link to another saved story.
+    public static func isPinNotification(text: String, html: String, url: String,
+                                         isKnownArticle: (String) -> Bool) -> Bool {
+        guard text.range(of: #"\bpinned\b"#, options: [.regularExpression, .caseInsensitive]) != nil,
+              let document = try? SwiftSoup.parse(html, url),
+              let links = try? document.select("a[href]") else { return false }
+        let ownKey = ArticleIdentity.key(url: url)
+        return links.contains { link in
+            guard let target = try? link.absUrl("href"), let parsed = URL(string: target),
+                  ["https", "http"].contains(parsed.scheme?.lowercased() ?? "") else { return false }
+            let key = ArticleIdentity.key(url: target)
+            return !key.isEmpty && key != ownKey && isKnownArticle(key)
+        }
+    }
+
     /// Telegram may include desktop/mobile copies. Keep one complete body,
     /// without deleting intentional repetitions inside the message itself.
     public static func message(in post: Element) throws -> (text: String, html: String) {
-        guard let body = try post.select(".tgme_widget_message_text").first() else { return ("", "") }
-        return (try body.text(), try body.html())
+        let body = try post.select(".tgme_widget_message_text").first()
+        return (try body?.text() ?? "", try forwardedAttribution(in: post) + (body?.html() ?? ""))
+    }
+
+    /// Forwarding metadata belongs to the post, not its text or generated title.
+    private static func forwardedAttribution(in post: Element) throws -> String {
+        guard let header = try post.select(".tgme_widget_message_forwarded_from").first() else { return "" }
+        let label = try header.text().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return "" }
+        let paragraph = Element(try Tag.valueOf("p"), "")
+        if let source = try header.select("a[href]").first(),
+           let url = URL(string: try source.absUrl("href")),
+           ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            let link = Element(try Tag.valueOf("a"), "")
+            try link.attr("href", url.absoluteString).text(label)
+            try paragraph.appendChild(link)
+        } else {
+            try paragraph.text(label)
+        }
+        return try paragraph.outerHtml()
     }
 }
 
@@ -39,11 +72,14 @@ public enum VideoPreview {
     }
     public static func telegram(_ post: Element, url: String) throws -> String {
         var cards = ""
+        var seenSources = Set<String>()
         for video in try post.select("video") {
             var poster = try video.attr("poster")
             if poster.isEmpty, let container = video.parent() { poster = try backgroundPoster(container) }
             let source = try video.attr("src").isEmpty ? video.select("source[src]").first()?.attr("src") ?? "" : video.attr("src")
             if URL(string: source)?.scheme == "https" {
+                // Public previews may repeat the same media for different layouts.
+                guard seenSources.insert(source).inserted else { continue }
                 cards += "<figure><video controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
             } else { cards += card(url: url, poster: poster, label: "Watch video on Telegram") }
         }

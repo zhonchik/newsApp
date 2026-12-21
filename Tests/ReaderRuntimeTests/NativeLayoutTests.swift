@@ -184,12 +184,22 @@ final class NativeLayoutTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
                 host.cacheDisplay(in: host.bounds, to: rep)
-                let x = rep.pixelsWide / 2
-                foundPhoto = stride(from: 0, to: rep.pixelsHigh, by: 8).contains { y in
-                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
-                    return c.greenComponent > 0.75 && c.redComponent < 0.25 && c.blueComponent < 0.25
+                var photoColumns = Set<Int>()
+                for y in stride(from: 0, to: rep.pixelsHigh, by: 4) {
+                    for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
+                        guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                        if c.greenComponent > 0.75 && c.redComponent < 0.25 && c.blueComponent < 0.25 {
+                            photoColumns.insert(x)
+                        }
+                    }
                 }
-                if foundPhoto { break }
+                foundPhoto = !photoColumns.isEmpty
+                if let first = photoColumns.min(), let last = photoColumns.max() {
+                    let pointsPerPixel = host.bounds.width / CGFloat(rep.pixelsWide)
+                    XCTAssertLessThanOrEqual(CGFloat(last - first + 1) * pointsPerPixel, 81,
+                                             "The 80-point photo must not stretch to column width")
+                    break
+                }
             }
             XCTAssertTrue(foundPhoto, "Cached photo must be visible in the article")
             let attributes = try FileManager.default.attributesOfItem(atPath: distant.path)

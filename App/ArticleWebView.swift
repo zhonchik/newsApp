@@ -42,6 +42,7 @@ struct ArticleWebView {
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "readerRefresh")
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "readerReady")
         #if os(iOS)
+        ReaderAudio.preparePlayback()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         #endif
