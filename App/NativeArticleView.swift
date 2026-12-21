@@ -244,12 +244,12 @@ private struct ArticleVideo: View {
                         Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
                     }
                 }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
+                .highPriorityGesture(DragGesture(minimumDistance: 10))
                 if playbackFailed {
                     Text("Video could not play. Retry or reload the article to refresh its media link.")
                         .font(.caption)
                     Link("Open original video", destination: url)
                 }
-                .highPriorityGesture(DragGesture(minimumDistance: 10))
             }
         }.aspectRatio(16/9, contentMode: .fit)
         .task(id: playing) {
