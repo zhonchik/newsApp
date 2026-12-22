@@ -83,9 +83,6 @@ struct NativeArticleView: View {
             .background(ReaderScrollView(initialOffset: initialOffset, onScroll: onScroll))
             .background { GeometryReader { _ in Color.clear.onAppear { onDisplay() } } }
         }
-        // Keep the safe-area layout and saved offsets, but allow scrolled article
-        // content to remain visible behind the transparent navigation toolbar.
-        .scrollClipDisabled()
         .onGeometryChange(for: Int.self) { geometry in
             MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * displayScale))
         } action: { imageWidth = $0 }
