@@ -97,7 +97,7 @@ final class VideoAndTelegramTests: XCTestCase {
         let embed = "<iframe src='https://www.youtube.com/embed/abcdefghijk'></iframe>"
         let html = try ReaderContent.html(body: embed, feed: embed, baseURL: "https://example.com/story")
         XCTAssertTrue(html.contains("https://www.youtube-nocookie.com/embed/abcdefghijk"))
-        XCTAssertEqual(html.components(separatedBy: "Open on YouTube").count - 1, 1)
+        XCTAssertEqual(html.components(separatedBy: "Open on YouTube").count - 1, 0)
         XCTAssertEqual(html.components(separatedBy: "<iframe").count - 1, 1)
     }
     func testInlineTelegramVideoAndPublisherSanitization() throws {
@@ -126,6 +126,27 @@ final class VideoAndTelegramTests: XCTestCase {
             XCTAssertEqual(try video.attr("width"), width)
             XCTAssertEqual(try video.attr("height"), height)
         }
+    }
+
+    func testYouTubeLinksBecomeOnlyOnePlayerPerVideo() throws {
+        let body = """
+        <p>Introduction</p>
+        <a href="https://youtube.com/live/abcdefghijk">https://youtube.com/live/abcdefghijk</a>
+        <a href="https://youtu.be/abcdefghijk">Open on YouTube</a>
+        <a href="https://youtube.com/watch?v=abcdefghijk">A useful discussion</a>
+        <a href="https://youtube.com/watch?v=lmnopqrstuv">https://youtube.com/watch?v=lmnopqrstuv</a>
+        <a href="https://youtube.com/@example">Channel</a>
+        """
+        let html = try ReaderContent.html(body: body, feed: body, baseURL: "https://example.org/post")
+        let doc = try SwiftSoup.parse(html)
+        XCTAssertEqual(try doc.select("iframe").size(), 2)
+        XCTAssertEqual(try doc.select("a").size(), 1)
+        XCTAssertTrue(html.contains("A useful discussion"))
+        XCTAssertTrue(html.contains("Introduction"))
+        XCTAssertFalse(html.contains("Open on YouTube"))
+        XCTAssertFalse(html.contains("youtu.be/"))
+        let repeated = try ReaderContent.html(body: html, feed: "", baseURL: "https://example.org/post")
+        XCTAssertEqual(try SwiftSoup.parse(repeated).select("iframe").size(), 2)
     }
 
     func testMediaCacheURLsAndByteRanges() {

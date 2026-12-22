@@ -66,10 +66,23 @@ public enum VideoPreview {
         for element in try doc.select("a[href], iframe[src]") {
             let attribute = element.tagName() == "a" ? "href" : "src"
             guard let id = youtubeID(try element.absUrl(attribute)), seen.insert(id).inserted else { continue }
-            cards += "<figure><iframe src=\"https://www.youtube-nocookie.com/embed/\(id)?playsinline=1\" title=\"YouTube video\" loading=\"lazy\" referrerpolicy=\"strict-origin-when-cross-origin\" allow=\"encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe><figcaption><a href=\"https://www.youtube.com/watch?v=\(id)\">Open on YouTube</a></figcaption></figure>"
+            cards += "<figure><iframe src=\"https://www.youtube-nocookie.com/embed/\(id)?playsinline=1\" title=\"YouTube video\" loading=\"lazy\" referrerpolicy=\"strict-origin-when-cross-origin\" allow=\"encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe></figure>"
         }
         return cards
     }
+    /// Video links are represented by the generated player. Keep descriptive prose.
+    public static func removeYouTubeLinks(in document: Document) throws {
+        for link in try document.select("a[href]").array() {
+            guard youtubeID(try link.absUrl("href")) != nil else { continue }
+            let label = try link.text().trimmingCharacters(in: .whitespacesAndNewlines)
+            if youtubeID(label) != nil || ["youtube", "open on youtube", "watch on youtube"].contains(label.lowercased()) {
+                try link.remove()
+            } else {
+                try link.unwrap()
+            }
+        }
+    }
+
     public static func telegram(_ post: Element, url: String) throws -> String {
         var cards = ""
         var seenSources = Set<String>()

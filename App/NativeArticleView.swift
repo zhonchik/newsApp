@@ -281,11 +281,15 @@ private struct YouTubeBlock: View {
     var body: some View {
         Group {
             if showing { EmbeddedYouTube(id: id) }
-            else {
-                Button("Play YouTube video", systemImage: "play.rectangle.fill") { showing = true }
-                    .highPriorityGesture(DragGesture(minimumDistance: 10))
-            }
+            else { Color.clear }
         }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+            return viewport.insetBy(dx: 0, dy: -128)
+                .intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { nearby in
+            if nearby { showing = true }
+        }
     }
 }
 
