@@ -55,7 +55,9 @@ struct ArticleWebView {
         let refresh = UIRefreshControl()
         refresh.addTarget(coordinator, action: #selector(Coordinator.pullToRefresh(_:)), for: .valueChanged)
         webView.scrollView.refreshControl = refresh
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        // The viewport extends beneath the toolbar. Automatic adjustment keeps
+        // the first line below it while letting scrolled content pass behind it.
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
         webView.scrollView.contentInset = .zero
         webView.scrollView.scrollIndicatorInsets = .zero
         for direction: UISwipeGestureRecognizer.Direction in [.left, .right] {
