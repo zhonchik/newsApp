@@ -158,6 +158,7 @@ private struct ArticlePhoto: View {
     var aspectRatio: Double = 16 / 9
     let pixelWidth: Int
     var cache = MediaCache.shared
+    var onAspectRatio: (Double) -> Void = { _ in }
     @State private var bitmap: CGImage?
     @State private var nearViewport = false
     @State private var loadedRequest: Request?
@@ -181,6 +182,9 @@ private struct ArticlePhoto: View {
             }
         .frame(maxWidth: bitmap.map { CGFloat($0.width) } ?? .infinity)
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
+        .onChange(of: bitmap.map { Double($0.width) / Double($0.height) }) { _, ratio in
+            if let ratio, ratio.isFinite, ratio > 0 { onAspectRatio(ratio) }
+        }
         .onGeometryChange(for: Bool.self) { geometry in
             guard let viewport = geometry.bounds(of: .scrollView) else { return false }
             // Start slightly before the photo scrolls into view.
@@ -220,6 +224,10 @@ private struct ArticleVideo: View {
     @State private var usingCachedFile = false
     @State private var playbackFailed = false
     @State private var playbackAspectRatio: Double?
+    @State private var posterAspectRatio: Double?
+    private var aspectRatio: Double {
+        playbackAspectRatio ?? declaredAspectRatio ?? posterAspectRatio ?? 16 / 9
+    }
     var body: some View {
         Group {
             if let player, let item = player.currentItem {
@@ -249,7 +257,12 @@ private struct ArticleVideo: View {
                 Button { playbackFailed = false; playing = true } label: {
                     ZStack {
                         Color.black
-                        if let poster { ArticlePhoto(url: poster, alt: "Video poster", pixelWidth: pixelWidth, cache: cache) }
+                        if let poster {
+                            ArticlePhoto(url: poster, alt: "Video poster", aspectRatio: aspectRatio,
+                                         pixelWidth: pixelWidth, cache: cache,
+                                         onAspectRatio: { posterAspectRatio = $0 })
+                                .id(poster)
+                        }
                         Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
                     }
                 }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
@@ -260,7 +273,8 @@ private struct ArticleVideo: View {
                     Link("Open original video", destination: url)
                 }
             }
-        }.aspectRatio(playbackAspectRatio ?? declaredAspectRatio ?? 16/9, contentMode: .fit)
+        }.aspectRatio(aspectRatio, contentMode: .fit)
+        .onChange(of: poster) { _, _ in posterAspectRatio = nil }
         .task(id: playing) {
             guard playing else { return }
             let local = await cache.cachedFile(for: url)
