@@ -46,11 +46,6 @@ struct HybridArticleReader: View {
                         renderVersion: page.input.version, onDisplay: { if isRequestedPage { onDisplay("WebKit") } },
                         onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: offset, onScroll: { onScroll(key, $0, $1) }, openLink: { if isRequestedPage { openLink($0) } },
                         previewImage: { if isRequestedPage { previewImage($0) } })
-                        #if os(iOS)
-                        // WebKit needs a viewport beneath the transparent navigation
-                        // bar; its scroll view adjusts the initial content inset.
-                        .ignoresSafeArea(.container, edges: .top)
-                        #endif
                         .id(key)
                 }
             } else { Color.clear.accessibilityHidden(true) }
