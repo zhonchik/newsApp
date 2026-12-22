@@ -77,10 +77,26 @@ public enum VideoPreview {
             var poster = try video.attr("poster")
             if poster.isEmpty, let container = video.parent() { poster = try backgroundPoster(container) }
             let source = try video.attr("src").isEmpty ? video.select("source[src]").first()?.attr("src") ?? "" : video.attr("src")
+            var width = Double(try video.attr("width")) ?? 0
+            var height = Double(try video.attr("height")) ?? 0
+            if !(width > 0 && height > 0), let container = video.parent(),
+               let wrapper = try container.select(".tgme_widget_message_video_wrap[style]").first() {
+                let style = try wrapper.attr("style")
+                // Public previews describe the video box using percentage padding.
+                let pattern = #"(?:^|;)\s*padding-top\s*:\s*([0-9]+(?:\.[0-9]+)?)%"#
+                let expression = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+                if let match = expression.firstMatch(in: style, range: NSRange(style.startIndex..., in: style)),
+                   let range = Range(match.range(at: 1), in: style), let percentage = Double(style[range]), percentage > 0 {
+                    width = 100
+                    height = percentage
+                }
+            }
+            let dimensions = width > 0 && height > 0 && width.isFinite && height.isFinite
+                ? " width=\"\(width)\" height=\"\(height)\"" : ""
             if URL(string: source)?.scheme == "https" {
                 // Public previews may repeat the same media for different layouts.
                 guard seenSources.insert(source).inserted else { continue }
-                cards += "<figure><video controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
+                cards += "<figure><video\(dimensions) controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
             } else { cards += card(url: url, poster: poster, label: "Watch video on Telegram") }
         }
         if cards.isEmpty, !(try post.select(".tgme_widget_message_video_player, .tgme_widget_message_video_wrap")).isEmpty() {

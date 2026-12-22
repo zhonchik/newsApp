@@ -113,6 +113,21 @@ final class VideoAndTelegramTests: XCTestCase {
         XCTAssertFalse(html.contains("onplay"))
         XCTAssertFalse(html.contains("autoplay"))
     }
+    func testTelegramVideoPreservesDeclaredAndPreviewProportions() throws {
+        for (markup, width, height) in [
+            ("<video width='1080' height='1920' src='https://cdn.example.com/movie.mp4'></video>", "1080.0", "1920.0"),
+            ("<div><div class='tgme_widget_message_video_wrap' style='width:1080px;padding-top:133.333%'><video src='https://cdn.example.com/movie.mp4'></video></div></div>", "100.0", "133.333"),
+            ("<video width='800' height='800' src='https://cdn.example.com/movie.mp4'></video>", "800.0", "800.0")
+        ] {
+            let post = try SwiftSoup.parse(markup)
+            let media = try VideoPreview.telegram(post, url: "https://example.org/post")
+            let html = try ReaderContent.html(body: media, feed: "", baseURL: "https://example.org/post")
+            let video = try XCTUnwrap(SwiftSoup.parse(html).select("video").first())
+            XCTAssertEqual(try video.attr("width"), width)
+            XCTAssertEqual(try video.attr("height"), height)
+        }
+    }
+
     func testMediaCacheURLsAndByteRanges() {
         let original = "https://cdn.example.com/movie.mp4?token=abc%2Fxyz"
         let cached = MediaRequest.cachedURL(original)!

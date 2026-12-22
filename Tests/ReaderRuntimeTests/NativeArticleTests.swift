@@ -106,6 +106,14 @@ final class NativeArticleTests: XCTestCase {
         XCTAssertTrue(blocks.contains(.video(URL(string: "https://example.org/movie.mp4")!, poster: URL(string: "https://example.org/poster.jpg")!)))
         XCTAssertTrue(blocks.contains(.youtube("abcdefghijk")))
     }
+    func testVideoUsesDeclaredAspectRatio() async throws {
+        for (width, height) in [(1080, 1920), (800, 800), (1920, 1080)] {
+            let page = await page("<video width='\(width)' height='\(height)' src='https://example.org/movie.mp4'></video>", url: "https://example.org/story")
+            let blocks = try XCTUnwrap(page.nativeBody).blocks
+            XCTAssertTrue(blocks.contains(.video(URL(string: "https://example.org/movie.mp4")!, poster: nil, aspectRatio: Double(width) / Double(height))))
+        }
+    }
+
     func testTableKeepsCompleteWebRepresentation() async {
         let page = await page("<table><tr><td>Cell</td></tr></table>", url: "https://example.org/story")
         XCTAssertNil(page.nativeBody)

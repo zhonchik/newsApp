@@ -3,6 +3,7 @@ import ReaderContent
 #endif
 import SwiftUI
 import AVKit
+import Combine
 import WebKit
 import CoreText
 
@@ -140,8 +141,8 @@ struct NativeArticleView: View {
                 .padding(6)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-        case .video(let url, let poster):
-            ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
+        case .video(let url, let poster, let aspectRatio):
+            ArticleVideo(url: url, poster: poster, declaredAspectRatio: aspectRatio, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
             YouTubeBlock(id: id).id(id)
         }
@@ -211,12 +212,14 @@ private struct ArticlePhoto: View {
 private struct ArticleVideo: View {
     let url: URL
     let poster: URL?
+    let declaredAspectRatio: Double?
     let pixelWidth: Int
     var cache = MediaCache.shared
     @State private var player: AVPlayer?
     @State private var playing = false
     @State private var usingCachedFile = false
     @State private var playbackFailed = false
+    @State private var playbackAspectRatio: Double?
     var body: some View {
         Group {
             if let player, let item = player.currentItem {
@@ -235,6 +238,12 @@ private struct ArticleVideo: View {
                             playbackFailed = true
                         }
                     }
+                    .onReceive(item.publisher(for: \.presentationSize).receive(on: DispatchQueue.main)) { size in
+                        guard size.width > 0, size.height > 0 else { return }
+                        let ratio = Double(size.width / size.height)
+                        guard ratio.isFinite, ratio > 0, ratio != playbackAspectRatio else { return }
+                        playbackAspectRatio = ratio
+                    }
             }
             else {
                 Button { playbackFailed = false; playing = true } label: {
@@ -251,7 +260,7 @@ private struct ArticleVideo: View {
                     Link("Open original video", destination: url)
                 }
             }
-        }.aspectRatio(16/9, contentMode: .fit)
+        }.aspectRatio(playbackAspectRatio ?? declaredAspectRatio ?? 16/9, contentMode: .fit)
         .task(id: playing) {
             guard playing else { return }
             let local = await cache.cachedFile(for: url)
