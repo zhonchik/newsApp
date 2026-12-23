@@ -308,12 +308,6 @@ private struct ArticleVideoPlayer: View {
     var body: some View {
         VideoPlayer(player: showingFullscreen ? nil : player)
             .id(inlineGeneration)
-            .onAppear {
-                if let rate = returnRate {
-                    player.rate = rate
-                    returnRate = nil
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 Button {
                     entryRate = player.rate
@@ -330,9 +324,12 @@ private struct ArticleVideoPlayer: View {
                 .padding(8)
             }
             .fullScreenCover(isPresented: $showingFullscreen, onDismiss: {
-                // Create a fresh inline surface after the fullscreen surface is
-                // removed. The AVPlayer and its current item never change.
-                inlineGeneration += 1
+                // The inline surface was prepared when dismissal began. Avoid
+                // replacing it again after the article is already visible.
+                if let rate = returnRate {
+                    player.rate = rate
+                    returnRate = nil
+                }
                 fullscreenChanged(false)
             }) {
                 ZStack(alignment: .topTrailing) {
@@ -341,6 +338,9 @@ private struct ArticleVideoPlayer: View {
                         .onAppear { player.rate = entryRate }
                     Button {
                         returnRate = player.rate
+                        // Recreate and reconnect once, beneath the outgoing cover,
+                        // rather than reconnecting now and rebuilding after exit.
+                        inlineGeneration += 1
                         showingFullscreen = false
                     } label: {
                         Image(systemName: "xmark")
