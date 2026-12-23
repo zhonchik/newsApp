@@ -297,76 +297,64 @@ private struct ArticleVideo: View {
 
 /// Native AVKit controls include fullscreen presentation and reuse the inline player.
 #if os(iOS)
-private struct ArticleVideoPlayer: UIViewControllerRepresentable {
+private struct ArticleVideoPlayer: View {
     let player: AVPlayer
     var fullscreenChanged: (Bool) -> Void
+    @State private var showingFullscreen = false
+    @State private var inlineGeneration = 0
+    @State private var entryRate: Float = 0
+    @State private var returnRate: Float?
 
-    func makeCoordinator() -> Coordinator { Coordinator(fullscreenChanged: fullscreenChanged) }
-    func makeUIViewController(context: Context) -> InlineController {
-        let host = InlineController()
-        host.video.player = player
-        host.video.showsPlaybackControls = true
-        host.video.videoGravity = .resizeAspect
-        host.video.delegate = context.coordinator
-        context.coordinator.host = host
-        return host
-    }
-    func updateUIViewController(_ host: InlineController, context: Context) {
-        context.coordinator.fullscreenChanged = fullscreenChanged
-        if host.video.player !== player { host.video.player = player }
-    }
-    static func dismantleUIViewController(_ host: InlineController, coordinator: Coordinator) {
-        host.video.delegate = nil
-        host.video.player?.pause()
-        host.video.player = nil
-        coordinator.host = nil
-    }
-
-    /// SwiftUI owns this stable container, while AVKit can move the child's
-    /// video view into and out of its fullscreen presentation hierarchy.
-    final class InlineController: UIViewController {
-        let video = AVPlayerViewController()
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            view.backgroundColor = .black
-            addChild(video)
-            restoreInlineView()
-            video.didMove(toParent: self)
-        }
-        func restoreInlineView() {
-            guard isViewLoaded else { return }
-            if video.view.superview !== view {
-                video.view.removeFromSuperview()
-                view.addSubview(video.view)
-            }
-            video.view.frame = view.bounds
-            video.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            video.view.isHidden = false
-            view.setNeedsLayout()
-        }
-    }
-    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
-        weak var host: InlineController?
-        var fullscreenChanged: (Bool) -> Void
-        init(fullscreenChanged: @escaping (Bool) -> Void) { self.fullscreenChanged = fullscreenChanged }
-        func playerViewController(_ playerViewController: AVPlayerViewController,
-                                  willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
-            fullscreenChanged(true)
-            coordinator.animate(alongsideTransition: nil) { context in
-                if context.isCancelled {
-                    self.host?.restoreInlineView()
-                    self.fullscreenChanged(false)
+    var body: some View {
+        VideoPlayer(player: showingFullscreen ? nil : player)
+            .id(inlineGeneration)
+            .onAppear {
+                if let rate = returnRate {
+                    player.rate = rate
+                    returnRate = nil
                 }
             }
-        }
-        func playerViewController(_ playerViewController: AVPlayerViewController,
-                                  willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
-            coordinator.animate(alongsideTransition: nil) { context in
-                guard !context.isCancelled else { return }
-                self.host?.restoreInlineView()
-                self.fullscreenChanged(false)
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    entryRate = player.rate
+                    fullscreenChanged(true)
+                    showingFullscreen = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 44, height: 44)
+                        .foregroundStyle(.white)
+                        .background(.black.opacity(0.65), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Enter fullscreen")
+                .padding(8)
             }
-        }
+            .fullScreenCover(isPresented: $showingFullscreen, onDismiss: {
+                // Create a fresh inline surface after the fullscreen surface is
+                // removed. The AVPlayer and its current item never change.
+                inlineGeneration += 1
+                fullscreenChanged(false)
+            }) {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    VideoPlayer(player: player)
+                        .onAppear { player.rate = entryRate }
+                    Button {
+                        returnRate = player.rate
+                        showingFullscreen = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(.white)
+                            .background(.black.opacity(0.65), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Exit fullscreen")
+                    .padding(12)
+                }
+                .interactiveDismissDisabled()
+                .statusBarHidden()
+            }
     }
 }
 #else
