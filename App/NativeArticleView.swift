@@ -302,32 +302,69 @@ private struct ArticleVideoPlayer: UIViewControllerRepresentable {
     var fullscreenChanged: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(fullscreenChanged: fullscreenChanged) }
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.showsPlaybackControls = true
-        controller.videoGravity = .resizeAspect
-        controller.delegate = context.coordinator
-        return controller
+    func makeUIViewController(context: Context) -> InlineController {
+        let host = InlineController()
+        host.video.player = player
+        host.video.showsPlaybackControls = true
+        host.video.videoGravity = .resizeAspect
+        host.video.delegate = context.coordinator
+        context.coordinator.host = host
+        return host
     }
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+    func updateUIViewController(_ host: InlineController, context: Context) {
         context.coordinator.fullscreenChanged = fullscreenChanged
-        if controller.player !== player { controller.player = player }
+        if host.video.player !== player { host.video.player = player }
+    }
+    static func dismantleUIViewController(_ host: InlineController, coordinator: Coordinator) {
+        host.video.delegate = nil
+        host.video.player?.pause()
+        host.video.player = nil
+        coordinator.host = nil
+    }
+
+    /// SwiftUI owns this stable container, while AVKit can move the child's
+    /// video view into and out of its fullscreen presentation hierarchy.
+    final class InlineController: UIViewController {
+        let video = AVPlayerViewController()
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .black
+            addChild(video)
+            restoreInlineView()
+            video.didMove(toParent: self)
+        }
+        func restoreInlineView() {
+            guard isViewLoaded else { return }
+            if video.view.superview !== view {
+                video.view.removeFromSuperview()
+                view.addSubview(video.view)
+            }
+            video.view.frame = view.bounds
+            video.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            video.view.isHidden = false
+            view.setNeedsLayout()
+        }
     }
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        weak var host: InlineController?
         var fullscreenChanged: (Bool) -> Void
         init(fullscreenChanged: @escaping (Bool) -> Void) { self.fullscreenChanged = fullscreenChanged }
         func playerViewController(_ playerViewController: AVPlayerViewController,
                                   willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
             fullscreenChanged(true)
             coordinator.animate(alongsideTransition: nil) { context in
-                if context.isCancelled { self.fullscreenChanged(false) }
+                if context.isCancelled {
+                    self.host?.restoreInlineView()
+                    self.fullscreenChanged(false)
+                }
             }
         }
         func playerViewController(_ playerViewController: AVPlayerViewController,
                                   willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
             coordinator.animate(alongsideTransition: nil) { context in
-                if !context.isCancelled { self.fullscreenChanged(false) }
+                guard !context.isCancelled else { return }
+                self.host?.restoreInlineView()
+                self.fullscreenChanged(false)
             }
         }
     }
