@@ -221,6 +221,8 @@ private struct ArticleVideo: View {
     var cache = MediaCache.shared
     @State private var player: AVPlayer?
     @State private var playing = false
+    @State private var fullscreen = false
+    @State private var startedPlayer: AVPlayer?
     @State private var usingCachedFile = false
     @State private var playbackFailed = false
     @State private var playbackAspectRatio: Double?
@@ -231,8 +233,12 @@ private struct ArticleVideo: View {
     var body: some View {
         Group {
             if let player, let item = player.currentItem {
-                VideoPlayer(player: player)
-                    .onAppear { player.play() }
+                ArticleVideoPlayer(player: player, fullscreenChanged: { fullscreen = $0 })
+                    .onAppear {
+                        guard startedPlayer !== player else { return }
+                        startedPlayer = player
+                        player.play()
+                    }
                     .onReceive(item.publisher(for: \.status)) { status in
                         guard status == .failed else { return }
                         if usingCachedFile {
@@ -285,9 +291,64 @@ private struct ArticleVideo: View {
             player = video
             if local == nil { _ = try? await cache.entry(for: url) }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear { if !fullscreen { player?.pause() } }
     }
 }
+
+/// Native AVKit controls include fullscreen presentation and reuse the inline player.
+#if os(iOS)
+private struct ArticleVideoPlayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+    var fullscreenChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(fullscreenChanged: fullscreenChanged) }
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.videoGravity = .resizeAspect
+        controller.delegate = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        context.coordinator.fullscreenChanged = fullscreenChanged
+        if controller.player !== player { controller.player = player }
+    }
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        var fullscreenChanged: (Bool) -> Void
+        init(fullscreenChanged: @escaping (Bool) -> Void) { self.fullscreenChanged = fullscreenChanged }
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+            fullscreenChanged(true)
+            coordinator.animate(alongsideTransition: nil) { context in
+                if context.isCancelled { self.fullscreenChanged(false) }
+            }
+        }
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
+            coordinator.animate(alongsideTransition: nil) { context in
+                if !context.isCancelled { self.fullscreenChanged(false) }
+            }
+        }
+    }
+}
+#else
+private struct ArticleVideoPlayer: NSViewRepresentable {
+    let player: AVPlayer
+    var fullscreenChanged: (Bool) -> Void
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.videoGravity = .resizeAspect
+        return view
+    }
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+#endif
 
 private struct YouTubeBlock: View {
     let id: String
@@ -321,6 +382,7 @@ private struct EmbeddedYouTube {
     let id: String
     func makePlayer() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.preferences.isElementFullscreenEnabled = true
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif

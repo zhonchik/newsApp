@@ -26,6 +26,7 @@ struct ArticleWebView {
     @MainActor func makeWebView(_ coordinator: Coordinator) -> ReaderWebView {
         LaunchMetrics.mark("Reader WebKit creation started")
         let config = WKWebViewConfiguration()
+        config.preferences.isElementFullscreenEnabled = true
         // The parent CSP blocks scripts; only the allowlisted YouTube frame runs JS.
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .default()
