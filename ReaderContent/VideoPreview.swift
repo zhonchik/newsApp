@@ -60,6 +60,11 @@ public enum VideoPreview {
         guard let id, id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
         return id
     }
+    public static func youtubeThumbnailURL(for id: String) -> URL? {
+        guard id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg")
+    }
+
     public static func youtube(in html: String, baseURL: String) throws -> String {
         let doc = try SwiftSoup.parse(html, baseURL)
         var seen = Set<String>(), cards = ""

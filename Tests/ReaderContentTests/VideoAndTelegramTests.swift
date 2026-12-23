@@ -86,6 +86,14 @@ final class VideoAndTelegramTests: XCTestCase {
         XCTAssertEqual(try TelegramContent.message(in: SwiftSoup.parse("<video></video>")).html, "")
     }
 
+    func testYouTubeThumbnailUsesValidatedVideoID() {
+        XCTAssertEqual(VideoPreview.youtubeThumbnailURL(for: "abcdefghijk")?.absoluteString,
+                       "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg")
+        XCTAssertNotNil(VideoPreview.youtubeThumbnailURL(for: "abc_def-123"))
+        XCTAssertNil(VideoPreview.youtubeThumbnailURL(for: "invalid"))
+        XCTAssertNil(VideoPreview.youtubeThumbnailURL(for: "../abcdefgh"))
+    }
+
     func testYouTubeURLFormsAndUntrustedHosts() {
         for url in ["https://youtu.be/abcdefghijk?t=3", "https://www.youtube.com/watch?v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://www.youtube-nocookie.com/embed/abcdefghijk"] {
             XCTAssertEqual(VideoPreview.youtubeID(url), "abcdefghijk")

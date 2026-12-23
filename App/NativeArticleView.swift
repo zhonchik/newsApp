@@ -144,7 +144,7 @@ struct NativeArticleView: View {
         case .video(let url, let poster, let aspectRatio):
             ArticleVideo(url: url, poster: poster, declaredAspectRatio: aspectRatio, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
-            YouTubeBlock(id: id).id(id)
+            YouTubeBlock(id: id, pixelWidth: imageWidth, cache: cache).id(id)
         }
     }
 
@@ -291,19 +291,29 @@ private struct ArticleVideo: View {
 
 private struct YouTubeBlock: View {
     let id: String
+    let pixelWidth: Int
+    var cache = MediaCache.shared
     @State private var showing = false
     var body: some View {
         Group {
             if showing { EmbeddedYouTube(id: id) }
-            else { Color.clear }
+            else {
+                Button { showing = true } label: {
+                    Color.black.overlay {
+                        if let thumbnail = VideoPreview.youtubeThumbnailURL(for: id) {
+                            ArticlePhoto(url: thumbnail, alt: "YouTube video preview",
+                                         pixelWidth: pixelWidth, cache: cache)
+                        }
+                        Image(systemName: "play.circle.fill")
+                            .font(.largeTitle).foregroundStyle(.white)
+                            .shadow(radius: 3)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open YouTube player")
+                .highPriorityGesture(DragGesture(minimumDistance: 10))
+            }
         }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
-        .onGeometryChange(for: Bool.self) { geometry in
-            guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-            return viewport.insetBy(dx: 0, dy: -128)
-                .intersects(CGRect(origin: .zero, size: geometry.size))
-        } action: { nearby in
-            if nearby { showing = true }
-        }
     }
 }
 
