@@ -10,8 +10,9 @@ final class ReaderPresentationTests: XCTestCase {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""
         const events = [];
+        function Event() {}
         function frame(id) {
-          return {url:'https://www.youtube-nocookie.com/embed/'+id+'?playsinline=1',
+          return {dispatchEvent(){return true},url:'https://www.youtube-nocookie.com/embed/'+id+'?playsinline=1',
             setAttribute(name,value){events.push(id+':'+name+'='+value)},
             getAttribute(){return this.url}, removeAttribute(){this.url=null}};
         }
@@ -32,6 +33,44 @@ final class ReaderPresentationTests: XCTestCase {
         XCTAssertNil(context.exception)
         XCTAssertEqual(context.evaluateScript("events.join(',')")?.toString(),
                        first + ",ready:story,lmnopqrstuv:src=https://www.youtube-nocookie.com/embed/lmnopqrstuv?playsinline=1")
+    }
+
+    func testCueOnceAndRecoverWhenAPITimesOut() throws {
+        for timeout in [false, true] {
+            let context = try XCTUnwrap(JSContext())
+            context.evaluateScript("""
+            let listen, expire, handler, cues = [], reports = [], replacements = 0;
+            const window = {}, location = {origin:'https://reader.example'};
+            function Event(type) { this.type = type }
+            function setTimeout(f){expire=f; return 1}
+            function clearTimeout(){}
+            const source = 'https://www.youtube-nocookie.com/embed/abcdefghijk?playsinline=1';
+            const frame = {tagName:'IFRAME', getAttribute(){return source}, removeAttribute(){},
+              replaceWith(){replacements++}};
+            const document = {addEventListener(_, f){listen=f},head:{appendChild(){}},
+              dispatchEvent(e){reports.push(e.type)},
+              createElement(){return {appendChild(){},replaceWith(){replacements++}}}};
+            const YT = {Player:function(_, options){handler=options.events}};
+            const ready = {target:{cueVideoById(id){cues.push(id)}}};
+            """)
+            context.evaluateScript(ReaderPresentation.cueListener)
+            context.evaluateScript("listen({target:frame,preventDefault(){}})")
+            XCTAssertNil(context.exception)
+            if timeout {
+                context.evaluateScript("expire(); window.onYouTubeIframeAPIReady()")
+                XCTAssertTrue(context.evaluateScript("frame.src===source && replacements===2 && !handler")?.toBool() == true)
+            } else {
+                context.evaluateScript("""
+                window.onYouTubeIframeAPIReady();
+                handler.onReady(ready); handler.onReady(ready);
+                handler.onStateChange({data:5}); expire();
+                """)
+                XCTAssertEqual(context.evaluateScript("cues.join(',')")?.toString(), "abcdefghijk")
+                XCTAssertEqual(context.evaluateScript("reports.join(',')")?.toString(), "readerPlayerReady,readerCued")
+                XCTAssertEqual(context.evaluateScript("replacements")?.toInt32(), 1)
+            }
+            XCTAssertNil(context.exception)
+        }
     }
 
     @MainActor func testNativePlayerTransfersOnceToMatchingBlock() {
@@ -67,12 +106,17 @@ final class ReaderPresentationTests: XCTestCase {
         let link = "<a href='https://youtu.be/abcdefghijk'>Watch</a>"
         let native = await ReaderPage.youtubeLookahead(input(link), cache: cache)
         XCTAssertEqual(native?.firstYouTubeID, "abcdefghijk")
-        XCTAssertTrue(visible.webLayers(upcoming: native).isEmpty)
+        XCTAssertTrue(visible.webLayers(neighbors: [try XCTUnwrap(native)]).isEmpty)
         let target = input("<table><tr><td>Cell</td></tr></table>" + link)
         let candidate = await ReaderPage.youtubeLookahead(target, cache: cache)
         let page = try XCTUnwrap(candidate)
-        XCTAssertEqual(visible.webLayers(upcoming: page).last?.input, target)
-        XCTAssertEqual(page.webLayers(upcoming: page).count, 1)
+        XCTAssertEqual(visible.webLayers(neighbors: [page]).last?.input, target)
+        XCTAssertEqual(page.webLayers(neighbors: [page]).count, 1)
+        let back = input("<table><tr><td>Previous</td></tr></table>" + link)
+        let earlier = await ReaderPage.youtubeLookahead(back, cache: cache)
+        let previous = try XCTUnwrap(earlier)
+        XCTAssertEqual(visible.webLayers(neighbors: [page, previous]).map(\.input), [target, back])
+        XCTAssertEqual(previous.webLayers(neighbors: [page, previous]).map(\.input), [back, target])
         let again = await ReaderPage.prepare(current, cache: cache)
         XCTAssertTrue(again.reusedBody)
     }

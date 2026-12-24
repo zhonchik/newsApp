@@ -49,9 +49,11 @@ struct ReaderPage: Sendable {
         return ratios
     }
 
-    func webLayers(upcoming: Self?) -> [Self] {
+    func webLayers(neighbors: [Self]) -> [Self] {
         var layers = nativeBody == nil ? [self] : []
-        if let upcoming, upcoming.nativeBody == nil, upcoming.input.article.key != input.article.key { layers.append(upcoming) }
+        for page in neighbors where page.nativeBody == nil && page.input.article.key != input.article.key {
+            layers.append(page)
+        }
         return layers
     }
 
@@ -130,7 +132,7 @@ struct ReaderPage: Sendable {
         let headline = ContentRules.isTelegram(article.url) ? "" : "<h1>\(escape(article.title))</h1>"
         let html = """
         <!doctype html><html lang="\(escape(language))" data-reader-key="\(escape(article.key))"><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media: reader-image:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media: reader-image:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src \(speculative ? ReaderPresentation.playerScripts : "'none'"); base-uri 'none'; form-action 'none'">
         <style>
         \(ReaderAppearance.stylesheet(input.palette))
         body { margin:0 auto; padding:0 24px 24px; max-width:680px; overflow-wrap:anywhere; }
@@ -138,7 +140,8 @@ struct ReaderPage: Sendable {
         img { display:block; width:auto; max-width:100%; margin-inline:auto; height:auto; border-radius:6px; }
         img[data-reader-original] { width:auto; height:auto; }
         video, iframe { display:block; width:100%; height:auto; border:0; background:#181818; object-fit:contain; }
-        iframe { aspect-ratio:16/9; }
+        iframe, .reader-player { width:100%; aspect-ratio:16/9; min-width:200px; min-height:200px; }
+        .reader-player iframe { height:100%; }
         /* Reserve space while loading, then use the photo’s intrinsic proportions. */
         img:not([width][height]) { aspect-ratio:auto 16/9; }
         .reader-photo { display:block; width:fit-content; max-width:100%; margin-inline:auto; position:relative; }

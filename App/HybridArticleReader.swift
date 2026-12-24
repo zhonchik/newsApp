@@ -3,7 +3,7 @@ import SwiftUI
 struct HybridArticleReader: View {
     let launchPage: ReaderPage?
     let article: ReaderDocument?
-    let nextArticle: ArticleLink?
+    let neighbors: [ArticleLink]
     let hiddenText: String
     let renderVersion: Int
     let onDisplay: (String) -> Void
@@ -20,16 +20,19 @@ struct HybridArticleReader: View {
     @AppStorage("darkText") private var darkText = "#DEDCD8"
     @AppStorage("darkBackground") private var darkBackground = "#181818"
     @State private var displayed: ReaderPage.Input?
-    @State private var upcoming: ReaderPage?
-    @State private var nextPlayer: PreparedYouTube?
+    private struct Neighbor {
+        let page: ReaderPage
+        let player: PreparedYouTube?
+    }
+    @State private var warmed: [Neighbor] = []
     @State private var currentPlayer: PreparedYouTube?
     private struct Lookahead: Equatable {
         let current: ReaderPage.Input
-        let next: ArticleLink
+        let links: [ArticleLink]
     }
     private var lookahead: Lookahead? {
-        guard let input, displayed == input, let nextArticle else { return nil }
-        return Lookahead(current: input, next: nextArticle)
+        guard let input, displayed == input, !neighbors.isEmpty else { return nil }
+        return Lookahead(current: input, links: neighbors)
     }
     @State private var prepared: ReaderPage?
 
@@ -41,15 +44,17 @@ struct HybridArticleReader: View {
     @Environment(\.displayScale) private var scale
     var body: some View {
         GeometryReader { geometry in
-            let width = max(1, min(680, geometry.size.width - 48))
+            let width = max(200, min(680, geometry.size.width - 48))
             reader(pixelWidth: MediaCache.imageWidth(Double(width * scale)), width: width)
                 .background {
-                    if let nextPlayer {
-                        YouTubeWarmupHost(prepared: nextPlayer)
-                            .id(ObjectIdentifier(nextPlayer))
-                            .frame(width: width, height: width * 9 / 16)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    ForEach(warmed, id: \.page.input.article.key) { neighbor in
+                        if let player = neighbor.player {
+                            YouTubeWarmupHost(prepared: player)
+                                .id(ObjectIdentifier(player))
+                                .frame(width: width, height: max(200, width * 9 / 16))
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
         }
@@ -67,14 +72,14 @@ struct HybridArticleReader: View {
                 }
                 // A stable sibling identity lets the mounted WKWebView become
                 // the foreground reader without reloading its provider frame.
-                ForEach(page.webLayers(upcoming: upcoming), id: \.input.article.key) { layer in
+                ForEach(page.webLayers(neighbors: warmed.map(\.page)), id: \.input.article.key) { layer in
                     let visible = layer.input == page.input
                     let active = visible && isRequestedPage
                     WebLayer(page: layer, active: active, visible: visible,
                         onDisplay: { displayed = layer.input; onDisplay("WebKit") },
                         onFailure: { message in
                             if active { onFailure(message) }
-                            else if upcoming?.input == layer.input { upcoming = nil }
+                            else { warmed.removeAll { $0.page.input == layer.input } }
                         }, reload: reload, move: move, offset: visible ? offset : 0,
                         onScroll: onScroll, openLink: openLink, previewImage: previewImage)
                         .opacity(visible ? 1 : 0)
@@ -86,29 +91,29 @@ struct HybridArticleReader: View {
         .task(id: lookahead, priority: .utility) {
             guard !Task.isCancelled else { return }
             guard let request = lookahead else {
-                // Leave promotion to the selection task when navigating forward.
-                if upcoming?.input != input { upcoming = nil; nextPlayer = nil }
+                // Keep the matching slot mounted until the selection task adopts it.
+                warmed.removeAll { $0.page.input != input }
                 return
             }
-            upcoming = nil
-            nextPlayer = nil
-            let link = request.next
-            guard let content = await MediaCache.shared.peekArticle(link.key),
-                  !Task.isCancelled, content.isReadable(at: link.url) else { return }
-            let target = ReaderPage.Input(article: ReaderDocument(link, content: content),
-                hiddenText: link.hiddenText, palette: request.current.palette, version: request.current.version)
-            let page = await ReaderPage.youtubeLookahead(target)
-            guard !Task.isCancelled else { return }
-            if let id = page?.firstYouTubeID { nextPlayer = PreparedYouTube(id: id, width: width) }
-            upcoming = page
+            warmed = []
+            for link in request.links {
+                guard !Task.isCancelled else { return }
+                guard let content = await MediaCache.shared.peekArticle(link.key),
+                      content.isReadable(at: link.url) else { continue }
+                let target = ReaderPage.Input(article: ReaderDocument(link, content: content),
+                    hiddenText: link.hiddenText, palette: request.current.palette, version: request.current.version)
+                guard let page = await ReaderPage.youtubeLookahead(target) else { continue }
+                guard !Task.isCancelled else { return }
+                let player = page.firstYouTubeID.map { PreparedYouTube(id: $0, width: width) }
+                warmed.append(Neighbor(page: page, player: player))
+            }
         }
         .task(id: input) {
             guard !Task.isCancelled, let input, prepared?.input != input else { return }
-            if let upcoming, upcoming.input == input {
-                currentPlayer = nextPlayer
-                nextPlayer = nil
-                prepared = upcoming
-                self.upcoming = nil
+            if let match = warmed.first(where: { $0.page.input == input }) {
+                currentPlayer = match.player
+                prepared = match.page
+                warmed = []
                 return
             }
             currentPlayer = nil

@@ -219,6 +219,9 @@ private struct ArticlePhoto: View {
 
     static var frameScript: WKUserScript {
         WKUserScript(source: """
+            for (const name of ['readerPlayerReady', 'readerCued', 'readerCueFallback']) {
+              document.addEventListener(name, () => window.webkit.messageHandlers.readerFrameLoad.postMessage(name));
+            }
             document.addEventListener('load', event => {
               const frame = event.target;
               if (frame.tagName === 'IFRAME' && frame.src.startsWith('https://www.youtube-nocookie.com/embed/')) {
@@ -235,7 +238,9 @@ private struct ArticlePhoto: View {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let view = message.webView, let ms = message.body as? Double else { return }
+        guard message.frameInfo.isMainFrame, let view = message.webView else { return }
+        if let name = message.body as? String { Self.mark(view, name); return }
+        guard let ms = message.body as? Double else { return }
         Self.mark(view, "iframe load +\(Int(ms))ms")
     }
 }
@@ -252,7 +257,7 @@ private struct ArticlePhoto: View {
     }
 
     convenience init(id: String, width: CGFloat) {
-        let size = CGSize(width: width, height: width * 9 / 16)
+        let size = CGSize(width: width, height: max(200, width * 9 / 16))
         self.init(id: id) { EmbeddedYouTube(id: $0).makePlayer(size: size) }
     }
 
@@ -308,7 +313,7 @@ private struct YouTubeBlock: View {
     let id: String
     @State private var visible = false
     var body: some View {
-        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit).frame(minWidth: 200, minHeight: 200)
             .overlay {
                 if visible || preparedPlayer?.id == id {
                     EmbeddedYouTube(id: id, preparedPlayer: preparedPlayer)
@@ -335,6 +340,13 @@ private struct EmbeddedYouTube {
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif
+        if size != .zero {
+            let scripts = config.userContentController
+            scripts.addUserScript(WKUserScript(source: ReaderPresentation.cueListener,
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+            scripts.addUserScript(WKUserScript(source: ReaderPresentation.requestCue,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         let view = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
         #if DEBUG
         YouTubeTrace.install(on: view)
@@ -343,11 +355,11 @@ private struct EmbeddedYouTube {
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com">
-        <style>*{margin:0}iframe{width:100vw;height:100vh;border:0}</style>
-        <iframe src="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; script-src \(size == .zero ? "'none'" : ReaderPresentation.playerScripts)">
+        <style>*{margin:0}iframe,.reader-player{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
+        <iframe \(size == .zero ? "src" : "data-reader-src")="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
         """
-        view.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
+        view.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
         return view
     }
 }

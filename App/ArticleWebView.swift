@@ -171,10 +171,14 @@ struct ArticleWebView {
             if warming { YouTubeTrace.mark(webView, "web warm start") }
             #endif
             awaitingActivation = false
+            if warming {
+                controller.addUserScript(WKUserScript(source: ReaderPresentation.cueListener,
+                    injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+            }
             let setup = warming ? ReaderPresentation.warmPlayer : ReaderPresentation.afterFirstFrame
             let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + setup + "\n" + Self.playbackScript
             controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
-            activeNavigation = webView.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
+            activeNavigation = webView.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
             LaunchMetrics.mark("Article navigation submitted")
             loadTimeout?.cancel()
             loadTimeout = Task { @MainActor [weak self, weak webView] in
