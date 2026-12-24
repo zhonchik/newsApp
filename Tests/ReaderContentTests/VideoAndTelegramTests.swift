@@ -3,6 +3,20 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testStandaloneForwardedSourceNames() throws {
+        for source in [
+            "<a class='tgme_widget_message_forwarded_from_name' href='https://source.example/7'>Example &amp; News</a>",
+            "<span class='tgme_widget_message_forwarded_from_name'>Example &amp; News</span>"
+        ] {
+            let post = try SwiftSoup.parse(source + "<div class='tgme_widget_message_text'>Message body</div>")
+            let message = try TelegramContent.message(in: post)
+            let document = try SwiftSoup.parse(message.html)
+            XCTAssertEqual(message.text, "Message body")
+            XCTAssertEqual(try document.select("p").first()?.text(), "Forwarded from Example & News")
+            XCTAssertEqual(try document.select("a").size(), source.hasPrefix("<a ") ? 1 : 0)
+        }
+    }
+
     func testSavedTelegramDuplicatePlayersAreCollapsedWithoutReload() throws {
         let figure = "<figure><video src='https://media.example/clip.mp4'></video><figcaption>Open source</figcaption></figure>"
         let saved = figure + figure + "<p>Message</p>"
