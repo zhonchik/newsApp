@@ -50,6 +50,9 @@ struct ArticleWebView {
         config.mediaTypesRequiringUserActionForPlayback = .all
         #endif
         let webView = ReaderWebView(frame: .zero, configuration: config)
+        #if DEBUG
+        YouTubeTrace.install(on: webView)
+        #endif
         webView.navigationDelegate = coordinator
         applyBackground(webView)
         webView.move = move
@@ -80,6 +83,9 @@ struct ArticleWebView {
         let input = ReaderPage.Input(article: article, hiddenText: hiddenText, palette: palette, version: renderVersion)
         #if os(iOS)
         if coordinator.warming && !warming { ReaderAudio.preparePlayback() }
+        #endif
+        #if DEBUG
+        if coordinator.warming && !warming { YouTubeTrace.mark(webView, "web promotion") }
         #endif
         coordinator.warming = warming
         guard coordinator.input != input else {
@@ -160,6 +166,10 @@ struct ArticleWebView {
             LaunchMetrics.mark("Article navigation started")
             let controller = webView.configuration.userContentController
             controller.removeAllUserScripts()
+            #if DEBUG
+            controller.addUserScript(YouTubeTrace.frameScript)
+            if warming { YouTubeTrace.mark(webView, "web warm start") }
+            #endif
             awaitingActivation = false
             let setup = warming ? ReaderPresentation.warmPlayer : ReaderPresentation.afterFirstFrame
             let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + setup + "\n" + Self.playbackScript

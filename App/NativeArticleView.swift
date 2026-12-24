@@ -207,6 +207,40 @@ private struct ArticlePhoto: View {
     }
 }
 
+#if DEBUG
+/// Correlate provider frame loads with handoff, without logging URLs or article IDs.
+/// An iframe load event does not guarantee a thumbnail has painted.
+@MainActor final class YouTubeTrace: NSObject, WKScriptMessageHandler {
+    static func install(on view: WKWebView) {
+        let controller = view.configuration.userContentController
+        controller.add(YouTubeTrace(), contentWorld: .defaultClient, name: "readerFrameLoad")
+        controller.addUserScript(frameScript)
+    }
+
+    static var frameScript: WKUserScript {
+        WKUserScript(source: """
+            document.addEventListener('load', event => {
+              const frame = event.target;
+              if (frame.tagName === 'IFRAME' && frame.src.startsWith('https://www.youtube-nocookie.com/embed/')) {
+                window.webkit.messageHandlers.readerFrameLoad.postMessage(performance.now());
+              }
+            }, true);
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+    }
+
+    static func mark(_ view: WKWebView, _ event: String) {
+        let token = String(ObjectIdentifier(view).hashValue, radix: 16)
+        NSLog("YouTubeTrace [%@] %@ loading=%d attached=%d width=%.0f", token, event,
+              view.isLoading ? 1 : 0, view.window == nil ? 0 : 1, Double(view.bounds.width))
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let view = message.webView, let ms = message.body as? Double else { return }
+        Self.mark(view, "iframe load +\(Int(ms))ms")
+    }
+}
+#endif
+
 /// Only the matching block may adopt this player, and only once.
 @MainActor final class PreparedYouTube {
     nonisolated let id: String
@@ -241,6 +275,9 @@ private struct ArticlePhoto: View {
 
     func take(for id: String) -> WKWebView? {
         guard self.id == id else { return nil }
+        #if DEBUG
+        if let player { YouTubeTrace.mark(player, "native reuse") }
+        #endif
         player?.removeFromSuperview()
         player?.autoresizingMask = []
         defer { player = nil }
@@ -299,6 +336,10 @@ private struct EmbeddedYouTube {
         config.allowsInlineMediaPlayback = true
         #endif
         let view = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
+        #if DEBUG
+        YouTubeTrace.install(on: view)
+        YouTubeTrace.mark(view, size == .zero ? "native cold start" : "native warm start")
+        #endif
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">
