@@ -3,7 +3,6 @@ import ReaderContent
 #endif
 import SwiftUI
 import AVKit
-import Combine
 import WebKit
 import CoreText
 
@@ -141,10 +140,8 @@ struct NativeArticleView: View {
                 .padding(6)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-        case .video(let url, let poster, let aspectRatio):
-            ArticleVideo(url: url, poster: poster, declaredAspectRatio: aspectRatio, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
-            YouTubeBlock(id: id, pixelWidth: imageWidth, cache: cache).id(id)
+            YouTubeBlock(id: id).id(id)
         }
     }
 
@@ -158,7 +155,6 @@ private struct ArticlePhoto: View {
     var aspectRatio: Double = 16 / 9
     let pixelWidth: Int
     var cache = MediaCache.shared
-    var onAspectRatio: (Double) -> Void = { _ in }
     @State private var bitmap: CGImage?
     @State private var nearViewport = false
     @State private var loadedRequest: Request?
@@ -182,9 +178,6 @@ private struct ArticlePhoto: View {
             }
         .frame(maxWidth: bitmap.map { CGFloat($0.width) } ?? .infinity)
         .accessibilityLabel(alt.isEmpty ? "Article image" : alt)
-        .onChange(of: bitmap.map { Double($0.width) / Double($0.height) }) { _, ratio in
-            if let ratio, ratio.isFinite, ratio > 0 { onAspectRatio(ratio) }
-        }
         .onGeometryChange(for: Bool.self) { geometry in
             guard let viewport = geometry.bounds(of: .scrollView) else { return false }
             // Start slightly before the photo scrolls into view.
@@ -213,198 +206,19 @@ private struct ArticlePhoto: View {
     }
 }
 
-struct ArticleVideo: View {
-    let url: URL
-    let poster: URL?
-    let declaredAspectRatio: Double?
-    let pixelWidth: Int
-    var cache = MediaCache.shared
-    @State private var player: AVPlayer?
-    @State private var playing = false
-    @State private var fullscreen = false
-    @State private var startedPlayer: AVPlayer?
-    @State private var usingCachedFile = false
-    @State private var playbackFailed = false
-    @State private var playbackAspectRatio: Double?
-    @State private var posterAspectRatio: Double?
-    private var aspectRatio: Double {
-        playbackAspectRatio ?? declaredAspectRatio ?? posterAspectRatio ?? 16 / 9
-    }
-    var body: some View {
-        VStack(spacing: 8) {
-            Color.black
-                .aspectRatio(aspectRatio, contentMode: .fit)
-                .overlay {
-                    if let player, let item = player.currentItem {
-                        ArticleVideoPlayer(player: player, fullscreenChanged: { fullscreen = $0 })
-                            .onReceive(item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
-                                guard self.player === player, playing else { return }
-                                if status == .readyToPlay, startedPlayer !== player {
-                                    startedPlayer = player
-                                    player.play()
-                                }
-                                guard status == .failed else { return }
-                                if usingCachedFile {
-                                    usingCachedFile = false
-                                    self.player = AVPlayer(url: url)
-                                } else {
-                                    player.pause()
-                                    self.player = nil
-                                    playing = false
-                                    playbackFailed = true
-                                }
-                            }
-                            .onReceive(item.publisher(for: \.presentationSize).receive(on: DispatchQueue.main)) { size in
-                                guard size.width > 0, size.height > 0 else { return }
-                                let ratio = Double(size.width / size.height)
-                                guard ratio.isFinite, ratio > 0, ratio != playbackAspectRatio else { return }
-                                playbackAspectRatio = ratio
-                            }
-                    }
-                    else {
-                        Button { playbackFailed = false; playing = true } label: {
-                            ZStack {
-                                Color.black
-                                if let poster {
-                                    ArticlePhoto(url: poster, alt: "Video poster", aspectRatio: aspectRatio,
-                                                 pixelWidth: pixelWidth, cache: cache,
-                                                 onAspectRatio: { posterAspectRatio = $0 })
-                                        .id(poster)
-                                }
-                                Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
-                            }
-                            .allowsHitTesting(false)
-                        }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
-                        .disabled(playing)
-                        .highPriorityGesture(DragGesture(minimumDistance: 10))
-                    }
-                }
-            if playbackFailed {
-                Text("Video could not play. Retry or reload the article to refresh its media link.")
-                    .font(.caption)
-                Link("Open original video", destination: url)
-            }
-        }
-        .onChange(of: poster) { _, _ in posterAspectRatio = nil }
-        .task(id: playing) {
-            guard playing else { return }
-            let local = await cache.cachedFile(for: url)
-            guard !Task.isCancelled else { return }
-            ReaderAudio.preparePlayback(activate: true)
-            usingCachedFile = local != nil
-            let video = AVPlayer(url: local ?? url)
-            player = video
-            if local == nil { _ = try? await cache.entry(for: url) }
-        }
-        .onDisappear { if !fullscreen { player?.pause() } }
-    }
-}
-
-/// Native AVKit controls include fullscreen presentation and reuse the inline player.
-#if os(iOS)
-private struct ArticleVideoPlayer: View {
-    let player: AVPlayer
-    var fullscreenChanged: (Bool) -> Void
-    @State private var showingFullscreen = false
-    @State private var inlineGeneration = 0
-    @State private var entryRate: Float = 0
-    @State private var returnRate: Float?
-
-    var body: some View {
-        VideoPlayer(player: showingFullscreen ? nil : player)
-            .id(inlineGeneration)
-            .overlay(alignment: .topTrailing) {
-                Button {
-                    entryRate = player.rate
-                    fullscreenChanged(true)
-                    showingFullscreen = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .frame(width: 44, height: 44)
-                        .foregroundStyle(.white)
-                        .background(.black.opacity(0.65), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Enter fullscreen")
-                .padding(8)
-            }
-            .fullScreenCover(isPresented: $showingFullscreen, onDismiss: {
-                // The inline surface was prepared when dismissal began. Avoid
-                // replacing it again after the article is already visible.
-                if let rate = returnRate {
-                    player.rate = rate
-                    returnRate = nil
-                }
-                fullscreenChanged(false)
-            }) {
-                ZStack(alignment: .topTrailing) {
-                    Color.black.ignoresSafeArea()
-                    VideoPlayer(player: player)
-                        .onAppear { player.rate = entryRate }
-                    Button {
-                        returnRate = player.rate
-                        // Recreate and reconnect once, beneath the outgoing cover,
-                        // rather than reconnecting now and rebuilding after exit.
-                        inlineGeneration += 1
-                        showingFullscreen = false
-                    } label: {
-                        Image(systemName: "xmark")
-                            .frame(width: 44, height: 44)
-                            .foregroundStyle(.white)
-                            .background(.black.opacity(0.65), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Exit fullscreen")
-                    .padding(12)
-                }
-                .interactiveDismissDisabled()
-                .statusBarHidden()
-            }
-    }
-}
-#else
-private struct ArticleVideoPlayer: NSViewRepresentable {
-    let player: AVPlayer
-    var fullscreenChanged: (Bool) -> Void
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.player = player
-        view.controlsStyle = .inline
-        view.showsFullScreenToggleButton = true
-        view.videoGravity = .resizeAspect
-        return view
-    }
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        if view.player !== player { view.player = player }
-    }
-}
-#endif
-
 private struct YouTubeBlock: View {
     let id: String
-    let pixelWidth: Int
-    var cache = MediaCache.shared
-    @State private var showing = false
+    @State private var visible = false
     var body: some View {
-        Group {
-            if showing { EmbeddedYouTube(id: id) }
-            else {
-                Button { showing = true } label: {
-                    Color.black.overlay {
-                        if let thumbnail = VideoPreview.youtubeThumbnailURL(for: id) {
-                            ArticlePhoto(url: thumbnail, alt: "YouTube video preview",
-                                         pixelWidth: pixelWidth, cache: cache)
-                        }
-                        Image(systemName: "play.circle.fill")
-                            .font(.largeTitle).foregroundStyle(.white)
-                            .shadow(radius: 3)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Open YouTube player")
-                .highPriorityGesture(DragGesture(minimumDistance: 10))
+        Color.black.aspectRatio(16 / 9, contentMode: .fit)
+            .overlay { if visible { EmbeddedYouTube(id: id) } }
+            .onGeometryChange(for: Bool.self) { geometry in
+                guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                return viewport.insetBy(dx: 0, dy: -128)
+                    .intersects(CGRect(origin: .zero, size: geometry.size))
+            } action: { nearby in
+                if nearby { visible = true }
             }
-        }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
     }
 }
 

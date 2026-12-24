@@ -153,11 +153,7 @@ struct ArticleWebView {
         }
         private static let playbackScript = """
             \(ReaderPresentation.afterFirstFrame)
-            document.addEventListener('play', function(event) {
-              if (event.target.tagName === 'VIDEO') {
-                window.webkit.messageHandlers.cacheVideo.postMessage(event.target.currentSrc || event.target.src);
-              }
-            }, true);
+            \(ReaderPresentation.videoPlayback)
             let pull = 0, lastWheel = 0;
             document.addEventListener('wheel', function(event) {
               if (Date.now() - lastWheel > 400) pull = 0;

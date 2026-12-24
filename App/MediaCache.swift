@@ -73,7 +73,7 @@ actor MediaCache {
     private nonisolated func format(_ article: ReaderDocument, hiddenText: String, previous: FormattedBody?) throws -> (body: FormattedBody, reused: Bool) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-17", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-18", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -136,6 +136,8 @@ actor MediaCache {
             media[raw] = available
             if available {
                 try video.attr("src", cached)
+                let player = video.tagName() == "video" ? video : video.parents().first(where: { $0.tagName() == "video" })
+                try player?.attr("data-reader-video-remote", raw)
             }
         }
         for video in try doc.select("video") { try video.attr("preload", "none") }

@@ -16,7 +16,6 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
     enum Block: Codable, Equatable, Sendable {
         case text(Style, [Run])
         case image(URL, alt: String, link: URL?, originalSize: Bool)
-        case video(URL, poster: URL?, aspectRatio: Double? = nil)
         case youtube(String)
     }
     let blocks: [Block]
@@ -79,14 +78,9 @@ struct NativeArticleBody: Codable, Equatable, Sendable {
                 blocks.append(.image(src, alt: try e.attr("alt"), link: format.link, originalSize: e.hasAttr("data-reader-original")))
                 return true
             case "video":
-                let src = try e.attr("src")
-                guard let address = url(src.isEmpty ? try e.select("source[src]").first()?.attr("src") ?? "" : src) else { return false }
-                flush(style)
-                let width = Double(try e.attr("width")) ?? 0
-                let height = Double(try e.attr("height")) ?? 0
-                let ratio = width > 0 && height > 0 && (width / height).isFinite ? width / height : nil
-                blocks.append(.video(address, poster: url(try e.attr("poster")), aspectRatio: ratio))
-                return true
+                // The web reader supplies one persistent player with built-in
+                // controls, an idle poster, and no video prefetch before Play.
+                return false
             case "iframe":
                 guard let id = VideoPreview.youtubeID(try e.attr("src")) else { return false }
                 flush(style)

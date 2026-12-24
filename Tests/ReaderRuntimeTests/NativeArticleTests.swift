@@ -1,4 +1,5 @@
 import XCTest
+import SwiftSoup
 import ReaderContent
 @testable import ReaderRuntime
 
@@ -100,18 +101,23 @@ final class NativeArticleTests: XCTestCase {
         XCTAssertEqual(caption.map(\.text).joined(), "Map of the region")
     }
 
-    func testVideoAndYouTubeAreNativeBlocksUntilPlayback() async throws {
-        let page = await page("<video src='https://example.org/movie.mp4' poster='https://example.org/poster.jpg'></video><a href='https://youtu.be/abcdefghijk'>Video</a>", url: "https://example.org/story")
-        let blocks = try XCTUnwrap(page.nativeBody).blocks
-        XCTAssertTrue(blocks.contains(.video(URL(string: "https://example.org/movie.mp4")!, poster: URL(string: "https://example.org/poster.jpg")!)))
-        XCTAssertTrue(blocks.contains(.youtube("abcdefghijk")))
-    }
-    func testVideoUsesDeclaredAspectRatio() async throws {
+    func testDirectVideosUsePersistentWebControls() async throws {
         for (width, height) in [(1080, 1920), (800, 800), (1920, 1080)] {
-            let page = await page("<video width='\(width)' height='\(height)' src='https://example.org/movie.mp4'></video>", url: "https://example.org/story")
-            let blocks = try XCTUnwrap(page.nativeBody).blocks
-            XCTAssertTrue(blocks.contains(.video(URL(string: "https://example.org/movie.mp4")!, poster: nil, aspectRatio: Double(width) / Double(height))))
+            let page = await page("<video width='\(width)' height='\(height)' src='https://example.org/movie.mp4' poster='https://example.org/poster.jpg'></video><a href='https://youtu.be/abcdefghijk'>Video</a>", url: "https://example.org/story")
+            XCTAssertNil(page.nativeBody)
+            guard case .web(let html) = page.content else { return XCTFail("Expected web player") }
+            let doc = try SwiftSoup.parse(html)
+            let video = try XCTUnwrap(doc.select("video").first())
+            XCTAssertTrue(video.hasAttr("controls"))
+            XCTAssertFalse(video.hasAttr("autoplay"))
+            XCTAssertEqual(try video.attr("preload"), "none")
+            XCTAssertEqual(try video.attr("width"), String(width))
+            XCTAssertEqual(try video.attr("height"), String(height))
+            XCTAssertTrue(video.hasAttr("poster") || video.hasAttr("data-reader-poster"))
+            XCTAssertEqual(try doc.select("iframe").size(), 1)
         }
+        let youtube = await page("<a href='https://youtu.be/abcdefghijk'>Video</a>", url: "https://example.org/story")
+        XCTAssertTrue(try XCTUnwrap(youtube.nativeBody).blocks.contains(.youtube("abcdefghijk")))
     }
 
     func testTableKeepsCompleteWebRepresentation() async {
