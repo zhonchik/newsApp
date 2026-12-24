@@ -20,6 +20,7 @@ struct NativeArticleView: View {
     var onScroll: (Double) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
     var previewImage: (ImagePreviewRequest) -> Void = { _ in }
+    var preparedPlayer: PreparedYouTube?
     var cache = MediaCache.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
@@ -141,7 +142,7 @@ struct NativeArticleView: View {
             }
             .frame(maxWidth: .infinity, alignment: .center)
         case .youtube(let id):
-            YouTubeBlock(id: id).id(id)
+            YouTubeBlock(preparedPlayer: preparedPlayer, id: id).id(id)
         }
     }
 
@@ -206,12 +207,34 @@ private struct ArticlePhoto: View {
     }
 }
 
+/// Only the matching block may adopt this player, and only once.
+@MainActor final class PreparedYouTube {
+    private let id: String
+    private var player: WKWebView?
+
+    init(id: String, make: (String) -> WKWebView) {
+        self.id = id
+        player = make(id)
+    }
+
+    convenience init(id: String) {
+        self.init(id: id) { EmbeddedYouTube(id: $0).makePlayer() }
+    }
+
+    func take(for id: String) -> WKWebView? {
+        guard self.id == id else { return nil }
+        defer { player = nil }
+        return player
+    }
+}
+
 private struct YouTubeBlock: View {
+    let preparedPlayer: PreparedYouTube?
     let id: String
     @State private var visible = false
     var body: some View {
         Color.black.aspectRatio(16 / 9, contentMode: .fit)
-            .overlay { if visible { EmbeddedYouTube(id: id) } }
+            .overlay { if visible { EmbeddedYouTube(id: id, preparedPlayer: preparedPlayer) } }
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                 return viewport.insetBy(dx: 0, dy: -128)
@@ -224,9 +247,12 @@ private struct YouTubeBlock: View {
 
 private struct EmbeddedYouTube {
     let id: String
-    func makePlayer() -> WKWebView {
+    var preparedPlayer: PreparedYouTube? = nil
+    @MainActor func makePlayer() -> WKWebView {
+        if let warmed = preparedPlayer?.take(for: id) { return warmed }
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
+        config.mediaTypesRequiringUserActionForPlayback = .all
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif

@@ -34,6 +34,14 @@ final class ReaderPresentationTests: XCTestCase {
                        first + ",ready:story,lmnopqrstuv:src=https://www.youtube-nocookie.com/embed/lmnopqrstuv?playsinline=1")
     }
 
+    @MainActor func testNativePlayerTransfersOnceToMatchingBlock() {
+        let player = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let prepared = PreparedYouTube(id: "abcdefghijk") { _ in player }
+        XCTAssertNil(prepared.take(for: "lmnopqrstuv"))
+        XCTAssertTrue(prepared.take(for: "abcdefghijk") === player)
+        XCTAssertNil(prepared.take(for: "abcdefghijk"))
+    }
+
     func testLookaheadRequiresOfficialEmbedAndKeepsCurrentFormatting() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -46,7 +54,11 @@ final class ReaderPresentationTests: XCTestCase {
         let visible = await ReaderPage.prepare(current, cache: cache)
         let ordinary = await ReaderPage.youtubeLookahead(input("<p>YouTube discussion</p>"), cache: cache)
         XCTAssertNil(ordinary)
-        let target = input("<a href='https://youtu.be/abcdefghijk'>Watch</a>")
+        let link = "<a href='https://youtu.be/abcdefghijk'>Watch</a>"
+        let native = await ReaderPage.youtubeLookahead(input(link), cache: cache)
+        XCTAssertEqual(native?.firstYouTubeID, "abcdefghijk")
+        XCTAssertTrue(visible.webLayers(upcoming: native).isEmpty)
+        let target = input("<table><tr><td>Cell</td></tr></table>" + link)
         let candidate = await ReaderPage.youtubeLookahead(target, cache: cache)
         let page = try XCTUnwrap(candidate)
         XCTAssertEqual(visible.webLayers(upcoming: page).last?.input, target)

@@ -21,6 +21,8 @@ struct HybridArticleReader: View {
     @AppStorage("darkBackground") private var darkBackground = "#181818"
     @State private var displayed: ReaderPage.Input?
     @State private var upcoming: ReaderPage?
+    @State private var nextPlayer: PreparedYouTube?
+    @State private var currentPlayer: PreparedYouTube?
     private struct Lookahead: Equatable {
         let current: ReaderPage.Input
         let next: ArticleLink
@@ -50,7 +52,7 @@ struct HybridArticleReader: View {
                 let offset = scrollOffset(key)
                 if let native = page.nativeBody {
                     NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { displayed = input; onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } },
-                        previewImage: { if isRequestedPage { previewImage($0) } })
+                        previewImage: { if isRequestedPage { previewImage($0) } }, preparedPlayer: currentPlayer)
                         .id(key)
                 }
                 // A stable sibling identity lets the mounted WKWebView become
@@ -75,10 +77,11 @@ struct HybridArticleReader: View {
             guard !Task.isCancelled else { return }
             guard let request = lookahead else {
                 // Leave promotion to the selection task when navigating forward.
-                if upcoming?.input != input { upcoming = nil }
+                if upcoming?.input != input { upcoming = nil; nextPlayer = nil }
                 return
             }
             upcoming = nil
+            nextPlayer = nil
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             let link = request.next
             guard let content = await MediaCache.shared.peekArticle(link.key),
@@ -86,15 +89,20 @@ struct HybridArticleReader: View {
             let target = ReaderPage.Input(article: ReaderDocument(link, content: content),
                 hiddenText: link.hiddenText, palette: request.current.palette, version: request.current.version)
             let page = await ReaderPage.youtubeLookahead(target)
-            if !Task.isCancelled { upcoming = page }
+            guard !Task.isCancelled else { return }
+            if let id = page?.firstYouTubeID { nextPlayer = PreparedYouTube(id: id) }
+            upcoming = page
         }
         .task(id: input) {
             guard !Task.isCancelled, let input, prepared?.input != input else { return }
             if let upcoming, upcoming.input == input {
+                currentPlayer = nextPlayer
+                nextPlayer = nil
                 prepared = upcoming
                 self.upcoming = nil
                 return
             }
+            currentPlayer = nil
             if let launchPage, launchPage.input == input {
                 prepared = launchPage
                 return

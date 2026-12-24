@@ -51,17 +51,27 @@ struct ReaderPage: Sendable {
 
     func webLayers(upcoming: Self?) -> [Self] {
         var layers = nativeBody == nil ? [self] : []
-        if let upcoming, upcoming.input.article.key != input.article.key { layers.append(upcoming) }
+        if let upcoming, upcoming.nativeBody == nil, upcoming.input.article.key != input.article.key { layers.append(upcoming) }
         return layers
     }
+
+    private(set) var firstYouTubeID: String? = nil
 
     static func youtubeLookahead(_ input: Input, cache: MediaCache = .shared) async -> Self? {
         let article = input.article
         guard [article.html, article.feedHTML].contains(where: {
             $0.localizedCaseInsensitiveContains("youtu")
         }), !Task.isCancelled else { return nil }
-        let page = await prepare(input, cache: cache, speculative: true)
-        guard !Task.isCancelled, case .web(let html) = page.content,
+        var page = await prepare(input, cache: cache, speculative: true)
+        guard !Task.isCancelled else { return nil }
+        if let native = page.nativeBody {
+            for case .youtube(let id) in native.blocks {
+                page.firstYouTubeID = id
+                return page
+            }
+            return nil
+        }
+        guard case .web(let html) = page.content,
               // Mixed pages need fresh direct-video and poster cache decisions at selection.
               !html.contains("<video"), html.contains("data-reader-src=\"https://www.youtube-nocookie.com/embed/") else { return nil }
         return page
@@ -81,7 +91,7 @@ struct ReaderPage: Sendable {
                 }
             }
             // Prepare once away from the main actor, never during SwiftUI updates.
-            let display = await Task.detached(priority: .userInitiated) {
+            let display = await Task.detached(priority: speculative ? .utility : .userInitiated) {
                 let title = ReaderHyphenation.text(article.title,
                     language: ReaderHyphenation.language(for: article.title + " " + article.text))
                 let body = NativeArticleBody(blocks: blocks.blocks.map { block in
