@@ -209,7 +209,7 @@ private struct ArticlePhoto: View {
 
 /// Only the matching block may adopt this player, and only once.
 @MainActor final class PreparedYouTube {
-    private let id: String
+    nonisolated let id: String
     private var player: WKWebView?
 
     init(id: String, make: (String) -> WKWebView) {
@@ -217,24 +217,66 @@ private struct ArticlePhoto: View {
         player = make(id)
     }
 
-    convenience init(id: String) {
-        self.init(id: id) { EmbeddedYouTube(id: $0).makePlayer() }
+    convenience init(id: String, width: CGFloat) {
+        let size = CGSize(width: width, height: width * 9 / 16)
+        self.init(id: id) { EmbeddedYouTube(id: $0).makePlayer(size: size) }
+    }
+
+    func makeHost() -> PlayerHostView {
+        let host = PlayerHostView(frame: player?.bounds ?? .zero)
+        mount(in: host)
+        return host
+    }
+
+    private func mount(in host: PlayerHostView) {
+        guard let player else { return }
+        player.frame = host.bounds
+        #if os(iOS)
+        player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        #else
+        player.autoresizingMask = [.width, .height]
+        #endif
+        host.addSubview(player)
     }
 
     func take(for id: String) -> WKWebView? {
         guard self.id == id else { return nil }
+        player?.removeFromSuperview()
+        player?.autoresizingMask = []
         defer { player = nil }
         return player
     }
 }
+
+// Keep WebKit attached to a sized window while it loads the official preview.
+// SwiftUI owns the host, so adopting its child does not reuse a representable.
+#if os(iOS)
+typealias PlayerHostView = UIView
+struct YouTubeWarmupHost: UIViewRepresentable {
+    let prepared: PreparedYouTube
+    func makeUIView(context: Context) -> UIView { prepared.makeHost() }
+    func updateUIView(_ host: UIView, context: Context) {}
+}
+#else
+typealias PlayerHostView = NSView
+struct YouTubeWarmupHost: NSViewRepresentable {
+    let prepared: PreparedYouTube
+    func makeNSView(context: Context) -> NSView { prepared.makeHost() }
+    func updateNSView(_ host: NSView, context: Context) {}
+}
+#endif
 
 private struct YouTubeBlock: View {
     let preparedPlayer: PreparedYouTube?
     let id: String
     @State private var visible = false
     var body: some View {
-        Color.black.aspectRatio(16 / 9, contentMode: .fit)
-            .overlay { if visible { EmbeddedYouTube(id: id, preparedPlayer: preparedPlayer) } }
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                if visible || preparedPlayer?.id == id {
+                    EmbeddedYouTube(id: id, preparedPlayer: preparedPlayer)
+                }
+            }
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                 return viewport.insetBy(dx: 0, dy: -128)
@@ -248,7 +290,7 @@ private struct YouTubeBlock: View {
 private struct EmbeddedYouTube {
     let id: String
     var preparedPlayer: PreparedYouTube? = nil
-    @MainActor func makePlayer() -> WKWebView {
+    @MainActor func makePlayer(size: CGSize = .zero) -> WKWebView {
         if let warmed = preparedPlayer?.take(for: id) { return warmed }
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
@@ -256,7 +298,7 @@ private struct EmbeddedYouTube {
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">

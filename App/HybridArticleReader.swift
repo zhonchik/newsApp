@@ -41,10 +41,20 @@ struct HybridArticleReader: View {
     @Environment(\.displayScale) private var scale
     var body: some View {
         GeometryReader { geometry in
-            reader(pixelWidth: MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * scale)))
+            let width = max(1, min(680, geometry.size.width - 48))
+            reader(pixelWidth: MediaCache.imageWidth(Double(width * scale)), width: width)
+                .background {
+                    if let nextPlayer {
+                        YouTubeWarmupHost(prepared: nextPlayer)
+                            .id(ObjectIdentifier(nextPlayer))
+                            .frame(width: width, height: width * 9 / 16)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
         }
     }
-    private func reader(pixelWidth: Int) -> some View {
+    private func reader(pixelWidth: Int, width: CGFloat) -> some View {
         ZStack {
             if let input, let page = ReaderPage.visible(for: input, launch: launchPage, prepared: prepared) {
                 let isRequestedPage = page.input == input
@@ -82,7 +92,6 @@ struct HybridArticleReader: View {
             }
             upcoming = nil
             nextPlayer = nil
-            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             let link = request.next
             guard let content = await MediaCache.shared.peekArticle(link.key),
                   !Task.isCancelled, content.isReadable(at: link.url) else { return }
@@ -90,7 +99,7 @@ struct HybridArticleReader: View {
                 hiddenText: link.hiddenText, palette: request.current.palette, version: request.current.version)
             let page = await ReaderPage.youtubeLookahead(target)
             guard !Task.isCancelled else { return }
-            if let id = page?.firstYouTubeID { nextPlayer = PreparedYouTube(id: id) }
+            if let id = page?.firstYouTubeID { nextPlayer = PreparedYouTube(id: id, width: width) }
             upcoming = page
         }
         .task(id: input) {

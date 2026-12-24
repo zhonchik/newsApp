@@ -35,10 +35,20 @@ final class ReaderPresentationTests: XCTestCase {
     }
 
     @MainActor func testNativePlayerTransfersOnceToMatchingBlock() {
-        let player = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let player = WKWebView(frame: NSRect(x: 0, y: 0, width: 320, height: 180), configuration: WKWebViewConfiguration())
         let prepared = PreparedYouTube(id: "abcdefghijk") { _ in player }
+        let host = prepared.makeHost()
+        XCTAssertEqual(host.bounds.size, NSSize(width: 320, height: 180))
+        XCTAssertTrue(player.superview === host)
+        XCTAssertEqual(player.frame, host.bounds)
+        host.setFrameSize(NSSize(width: 480, height: 270))
+        XCTAssertEqual(player.frame, host.bounds)
         XCTAssertNil(prepared.take(for: "lmnopqrstuv"))
+        XCTAssertTrue(player.superview === host)
         XCTAssertTrue(prepared.take(for: "abcdefghijk") === player)
+        XCTAssertNil(player.superview)
+        XCTAssertTrue(prepared.makeHost().subviews.isEmpty)
+        XCTAssertTrue(host.subviews.isEmpty)
         XCTAssertNil(prepared.take(for: "abcdefghijk"))
     }
 
