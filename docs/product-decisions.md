@@ -13,7 +13,7 @@ Evidence: [ReaderState](../App/ReaderState.swift), [LibraryWorker](../App/Librar
 ## P2. In-app links and resumable reading
 
 - Open article links inside the reader. **Original article** opens the source in the system browser. A failed linked load leaves the current page readable and reports the error.
-- Swipe right or press Left Arrow to pop a linked visit. At the root, the same action moves to the previous queue article. Swipe left or press Right Arrow to advance the queue and clear the linked stack. **Home** returns to the root and clears its linked visits.
+- Swipe right or press Left Arrow to pop a linked visit. At the root, the same action moves to the previous queue article. Swipe left or press Right Arrow to advance the queue and clear the linked stack. **Home** returns to the root and clears its linked visits. Horizontal swipes over the inline video picture also navigate articles; vertical scrolling, fullscreen playback, and drags on the video control strip retain their media/scroll behavior.
 - Save the active root, linked visits, article bodies, and a scroll offset for each visit locally across launches, including offline. Repeated visits to the same URL have independent offsets. Reloading a visit preserves its position. Selecting a different queue article discards the previous session. A temporarily incomplete library snapshot preserves the saved session.
 
 Evidence: [ReaderState](../App/ReaderState.swift), [ReaderHistoryTests](../Tests/ReaderRuntimeTests/ReaderHistoryTests.swift), and merged PR `#16`. Older README notes about scroll offsets refer to behavior before this change.
