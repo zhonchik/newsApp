@@ -8,6 +8,17 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    @MainActor func testVideoPreviewFramePreservesDeclaredProportions() {
+        for ratio in [9.0 / 16, 1, 16.0 / 9] {
+            let video = ArticleVideo(url: URL(string: "https://example.org/video.mp4")!,
+                                     poster: nil, declaredAspectRatio: ratio, pixelWidth: 320)
+            let host = NSHostingView(rootView: video.frame(width: 320))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize.width, 320, accuracy: 1)
+            XCTAssertEqual(host.fittingSize.height, 320 / ratio, accuracy: 1)
+        }
+    }
+
     private let fontSample = "Hamburgefonts Мягкий греческий Ιστορία"
 
     private func fontSampleLine(_ font: CTFont) -> CTLine {

@@ -213,7 +213,7 @@ private struct ArticlePhoto: View {
     }
 }
 
-private struct ArticleVideo: View {
+struct ArticleVideo: View {
     let url: URL
     let poster: URL?
     let declaredAspectRatio: Double?
@@ -231,55 +231,60 @@ private struct ArticleVideo: View {
         playbackAspectRatio ?? declaredAspectRatio ?? posterAspectRatio ?? 16 / 9
     }
     var body: some View {
-        Group {
-            if let player, let item = player.currentItem {
-                ArticleVideoPlayer(player: player, fullscreenChanged: { fullscreen = $0 })
-                    .onAppear {
-                        guard startedPlayer !== player else { return }
-                        startedPlayer = player
-                        player.play()
+        VStack(spacing: 8) {
+            Color.black
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .overlay {
+                    if let player, let item = player.currentItem {
+                        ArticleVideoPlayer(player: player, fullscreenChanged: { fullscreen = $0 })
+                            .onReceive(item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
+                                guard self.player === player, playing else { return }
+                                if status == .readyToPlay, startedPlayer !== player {
+                                    startedPlayer = player
+                                    player.play()
+                                }
+                                guard status == .failed else { return }
+                                if usingCachedFile {
+                                    usingCachedFile = false
+                                    self.player = AVPlayer(url: url)
+                                } else {
+                                    player.pause()
+                                    self.player = nil
+                                    playing = false
+                                    playbackFailed = true
+                                }
+                            }
+                            .onReceive(item.publisher(for: \.presentationSize).receive(on: DispatchQueue.main)) { size in
+                                guard size.width > 0, size.height > 0 else { return }
+                                let ratio = Double(size.width / size.height)
+                                guard ratio.isFinite, ratio > 0, ratio != playbackAspectRatio else { return }
+                                playbackAspectRatio = ratio
+                            }
                     }
-                    .onReceive(item.publisher(for: \.status)) { status in
-                        guard status == .failed else { return }
-                        if usingCachedFile {
-                            usingCachedFile = false
-                            self.player = AVPlayer(url: url)
-                            self.player?.play()
-                        } else {
-                            player.pause()
-                            self.player = nil
-                            playing = false
-                            playbackFailed = true
-                        }
+                    else {
+                        Button { playbackFailed = false; playing = true } label: {
+                            ZStack {
+                                Color.black
+                                if let poster {
+                                    ArticlePhoto(url: poster, alt: "Video poster", aspectRatio: aspectRatio,
+                                                 pixelWidth: pixelWidth, cache: cache,
+                                                 onAspectRatio: { posterAspectRatio = $0 })
+                                        .id(poster)
+                                }
+                                Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
+                            }
+                            .allowsHitTesting(false)
+                        }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
+                        .disabled(playing)
+                        .highPriorityGesture(DragGesture(minimumDistance: 10))
                     }
-                    .onReceive(item.publisher(for: \.presentationSize).receive(on: DispatchQueue.main)) { size in
-                        guard size.width > 0, size.height > 0 else { return }
-                        let ratio = Double(size.width / size.height)
-                        guard ratio.isFinite, ratio > 0, ratio != playbackAspectRatio else { return }
-                        playbackAspectRatio = ratio
-                    }
-            }
-            else {
-                Button { playbackFailed = false; playing = true } label: {
-                    ZStack {
-                        Color.black
-                        if let poster {
-                            ArticlePhoto(url: poster, alt: "Video poster", aspectRatio: aspectRatio,
-                                         pixelWidth: pixelWidth, cache: cache,
-                                         onAspectRatio: { posterAspectRatio = $0 })
-                                .id(poster)
-                        }
-                        Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
-                    }
-                }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
-                .highPriorityGesture(DragGesture(minimumDistance: 10))
-                if playbackFailed {
-                    Text("Video could not play. Retry or reload the article to refresh its media link.")
-                        .font(.caption)
-                    Link("Open original video", destination: url)
                 }
+            if playbackFailed {
+                Text("Video could not play. Retry or reload the article to refresh its media link.")
+                    .font(.caption)
+                Link("Open original video", destination: url)
             }
-        }.aspectRatio(aspectRatio, contentMode: .fit)
+        }
         .onChange(of: poster) { _, _ in posterAspectRatio = nil }
         .task(id: playing) {
             guard playing else { return }
