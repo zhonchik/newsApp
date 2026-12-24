@@ -1,11 +1,48 @@
 import XCTest
+import WebKit
 import CryptoKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 @testable import ReaderRuntime
 
+@MainActor
+private final class RangeTask: NSObject, WKURLSchemeTask {
+    let request = URLRequest(url: URL(string: "reader-media://example.com/movie.mp4")!)
+    var onResponse: (() -> Void)?
+    var events: [String] = []
+
+    func didReceive(_ response: URLResponse) {
+        events.append("response")
+        onResponse?()
+    }
+    func didReceive(_ data: Data) { events.append("data") }
+    func didFinish() { events.append("finish") }
+    func didFailWithError(_ error: Error) { events.append("error") }
+}
+
 final class MediaCacheTests: XCTestCase {
+    @MainActor
+    func testStoppingVideoRangeDuringResponseSuppressesRemainingCallbacks() async {
+        let task = RangeTask()
+        let load = MediaLoad(task)
+        task.onResponse = {
+            XCTAssertTrue(Thread.isMainThread)
+            load.stop()
+        }
+        let response = HTTPURLResponse(url: task.request.url!, statusCode: 206,
+                                       httpVersion: "HTTP/1.1", headerFields: nil)!
+        let accepted = await Task.detached {
+            let active = await load.send { $0.didReceive(response) }
+            _ = await load.send { $0.didReceive(Data([1])) }
+            _ = await load.send { $0.didFinish() }
+            _ = await load.send { $0.didFailWithError(URLError(.cancelled)) }
+            return active
+        }.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(task.events, ["response"])
+    }
+
     func testGenericContentTypeAcceptsImageBytesAndRejectsHTMLErrorPages() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
