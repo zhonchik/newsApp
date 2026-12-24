@@ -6,6 +6,55 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class ReaderPresentationTests: XCTestCase {
+    func testWarmPlayerSurvivesActivationWithoutSecondSourceAssignment() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        const events = [];
+        function frame(id) {
+          return {url:'https://www.youtube-nocookie.com/embed/'+id+'?playsinline=1',
+            setAttribute(name,value){events.push(id+':'+name+'='+value)},
+            getAttribute(){return this.url}, removeAttribute(){this.url=null}};
+        }
+        const frames = [frame('abcdefghijk'),frame('lmnopqrstuv')];
+        const document = {documentElement:{getAttribute(){return 'story'}},
+          querySelector(selector){return selector.startsWith('iframe') ? frames[0] : null},
+          querySelectorAll(selector){return selector==='iframe[data-reader-src]' ? frames.filter(f=>f.url) : []}};
+        const window = {innerWidth:390,devicePixelRatio:2,addEventListener(){},webkit:{messageHandlers:{
+          readerWarm:{postMessage(key){events.push('warm:'+key)}},
+          readerReady:{postMessage(key){events.push('ready:'+key)}}}}};
+        function requestAnimationFrame(fn){fn()}
+        """)
+        context.evaluateScript(ReaderPresentation.warmPlayer)
+        XCTAssertNil(context.exception)
+        let first = "abcdefghijk:loading=eager,abcdefghijk:src=https://www.youtube-nocookie.com/embed/abcdefghijk?playsinline=1,warm:story"
+        XCTAssertEqual(context.evaluateScript("events.join(',')")?.toString(), first)
+        context.evaluateScript(ReaderPresentation.afterFirstFrame)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("events.join(',')")?.toString(),
+                       first + ",ready:story,lmnopqrstuv:src=https://www.youtube-nocookie.com/embed/lmnopqrstuv?playsinline=1")
+    }
+
+    func testLookaheadRequiresOfficialEmbedAndKeepsCurrentFormatting() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = MediaCache(directory: root)
+        func input(_ html: String) -> ReaderPage.Input {
+            let doc = ReaderDocument(url: URL(string: "https://publisher.example/story")!, title: "Test", html: html)
+            return .init(article: doc, hiddenText: "", palette: .saved(), version: 1)
+        }
+        let current = input("<p>Reading</p>")
+        let visible = await ReaderPage.prepare(current, cache: cache)
+        let ordinary = await ReaderPage.youtubeLookahead(input("<p>YouTube discussion</p>"), cache: cache)
+        XCTAssertNil(ordinary)
+        let target = input("<a href='https://youtu.be/abcdefghijk'>Watch</a>")
+        let candidate = await ReaderPage.youtubeLookahead(target, cache: cache)
+        let page = try XCTUnwrap(candidate)
+        XCTAssertEqual(visible.webLayers(upcoming: page).last?.input, target)
+        XCTAssertEqual(page.webLayers(upcoming: page).count, 1)
+        let again = await ReaderPage.prepare(current, cache: cache)
+        XCTAssertTrue(again.reusedBody)
+    }
+
     func testVideoControlsCacheOnPlayAndRecoverCachedFailures() throws {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""

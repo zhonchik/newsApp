@@ -49,12 +49,30 @@ struct ReaderPage: Sendable {
         return ratios
     }
 
-    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0) async -> ReaderPage {
+    func webLayers(upcoming: Self?) -> [Self] {
+        var layers = nativeBody == nil ? [self] : []
+        if let upcoming, upcoming.input.article.key != input.article.key { layers.append(upcoming) }
+        return layers
+    }
+
+    static func youtubeLookahead(_ input: Input, cache: MediaCache = .shared) async -> Self? {
+        let article = input.article
+        guard [article.html, article.feedHTML].contains(where: {
+            $0.localizedCaseInsensitiveContains("youtu")
+        }), !Task.isCancelled else { return nil }
+        let page = await prepare(input, cache: cache, speculative: true)
+        guard !Task.isCancelled, case .web(let html) = page.content,
+              // Mixed pages need fresh direct-video and poster cache decisions at selection.
+              !html.contains("<video"), html.contains("data-reader-src=\"https://www.youtube-nocookie.com/embed/") else { return nil }
+        return page
+    }
+
+    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0, speculative: Bool = false) async -> ReaderPage {
         let article = input.article
         func escape(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;")
         }
-        let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText)
+        let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText, speculative: speculative)
         if let formatted, let blocks = formatted.nativeBody {
             // A leading photo can start loading while the paragraphs are prepared.
             if leadImageWidth > 0, case let .image(url, _, _, _)? = blocks.blocks.first, !Task.isCancelled {

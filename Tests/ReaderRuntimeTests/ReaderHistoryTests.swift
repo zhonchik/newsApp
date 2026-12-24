@@ -138,6 +138,7 @@ final class ReaderHistoryTests: XCTestCase {
         feeds.message = "Updating subscriptions"
         feeds.publish(LibrarySnapshot(articles: [active] + arrivals, subscriptions: [], savedKey: active.key), displaying: document)
         feeds.updating = false
+        XCTAssertEqual(feeds.nextArticle, arrivals.first)
         XCTAssertEqual(feeds.unreadCount, 33)
         XCTAssertTrue(countChanged.withLock { $0 })
         XCTAssertFalse(displayChanged.withLock { $0 })
@@ -148,6 +149,7 @@ final class ReaderHistoryTests: XCTestCase {
         XCTAssertEqual(feeds.displayedHiddenText, "New filter")
 
         feeds.publish(LibrarySnapshot(articles: arrivals, subscriptions: [], savedKey: ""), displaying: document)
+        XCTAssertNil(feeds.nextArticle)
         XCTAssertEqual(feeds.displayedHiddenText, "New filter")
         feeds.updateFilter(for: self.document("linked"))
         XCTAssertEqual(feeds.displayedHiddenText, "")

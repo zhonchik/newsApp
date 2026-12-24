@@ -81,6 +81,20 @@ enum ReaderPresentation {
     }
 
     // Run in WebKit’s isolated client world after parsing the local article.
+    // Leave other frames, photos and posters deferred until promotion.
+    // Removing the deferred URL keeps afterFirstFrame from resetting the player.
+    static let warmPlayer = """
+        (() => {
+          const frame = document.querySelector('iframe[data-reader-src^="https://www.youtube-nocookie.com/embed/"]');
+          if (frame) {
+            frame.setAttribute('loading', 'eager');
+            frame.setAttribute('src', frame.getAttribute('data-reader-src'));
+            frame.removeAttribute('data-reader-src');
+          }
+          window.webkit.messageHandlers.readerWarm.postMessage(document.documentElement.getAttribute('data-reader-key'));
+        })();
+        """
+
     static let afterFirstFrame = """
         (() => {
           const key = document.documentElement.getAttribute('data-reader-key');

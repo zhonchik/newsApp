@@ -42,6 +42,8 @@ Use format semantics and user settings for extraction, sanitization, and media n
 
 Render supported content as native blocks and fall back to a sanitized WebKit document for richer markup such as tables and glossary popovers. Direct-video articles also use WebKit so built-in controls and posters share a persistent player with preload disabled; this implements the user’s request to remove separate previews. Keep publisher scripts disabled. Allow controlled YouTube embeds and route links through the reader's navigation policy. Apply scroll capture and restoration in both renderers.
 
+After the current article displays, the reader may mount one hidden WebKit view for the next cached queue article and load its first official YouTube embed without autoplay. This can contact YouTube before selection. Keep mixed direct-video pages on the normal preparation path so poster and video cache decisions stay current. Reuse the mounted view only for matching content, filters, palette and render version. Defer other embeds and photos until selection and keep speculative work out of reading history and the saved formatted body. See [HybridArticleReader](../App/HybridArticleReader.swift) and [ReaderPresentationTests](../Tests/ReaderRuntimeTests/ReaderPresentationTests.swift).
+
 Evidence: [ReaderPage](../App/ReaderPage.swift), [NativeArticleBody](../App/NativeArticleBody.swift), [ArticleWebView](../App/ArticleWebView.swift), [MediaCache](../App/MediaCache.swift), and [ReaderContent](../ReaderContent/ReaderContent.swift). Historical WebKit-only descriptions in the README predate the hybrid renderer.
 
 ## T5. Bound media caching and preserve working files on refresh

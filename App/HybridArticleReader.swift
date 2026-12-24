@@ -3,6 +3,7 @@ import SwiftUI
 struct HybridArticleReader: View {
     let launchPage: ReaderPage?
     let article: ReaderDocument?
+    let nextArticle: ArticleLink?
     let hiddenText: String
     let renderVersion: Int
     let onDisplay: (String) -> Void
@@ -18,6 +19,16 @@ struct HybridArticleReader: View {
     @AppStorage("lightBackground") private var lightBackground = "#FFFFFF"
     @AppStorage("darkText") private var darkText = "#DEDCD8"
     @AppStorage("darkBackground") private var darkBackground = "#181818"
+    @State private var displayed: ReaderPage.Input?
+    @State private var upcoming: ReaderPage?
+    private struct Lookahead: Equatable {
+        let current: ReaderPage.Input
+        let next: ArticleLink
+    }
+    private var lookahead: Lookahead? {
+        guard let input, displayed == input, let nextArticle else { return nil }
+        return Lookahead(current: input, next: nextArticle)
+    }
     @State private var prepared: ReaderPage?
 
     private var input: ReaderPage.Input? {
@@ -32,26 +43,58 @@ struct HybridArticleReader: View {
         }
     }
     private func reader(pixelWidth: Int) -> some View {
-        Group {
+        ZStack {
             if let input, let page = ReaderPage.visible(for: input, launch: launchPage, prepared: prepared) {
                 let isRequestedPage = page.input == input
                 let key = page.input.article.key
                 let offset = scrollOffset(key)
                 if let native = page.nativeBody {
-                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } },
-                        previewImage: { if isRequestedPage { previewImage($0) } })
-                        .id(key)
-                } else {
-                    ArticleWebView(launchPage: page, article: page.input.article, hiddenText: page.input.hiddenText,
-                        renderVersion: page.input.version, onDisplay: { if isRequestedPage { onDisplay("WebKit") } },
-                        onFailure: { if isRequestedPage { onFailure($0) } }, reload: { if isRequestedPage { await reload() } }, move: move, initialOffset: offset, onScroll: { onScroll(key, $0, $1) }, openLink: { if isRequestedPage { openLink($0) } },
+                    NativeArticleView(content: page.displayBody ?? native, article: page.input.article, palette: page.input.palette, onDisplay: { if isRequestedPage { displayed = input; onDisplay("Native") } }, reload: { if isRequestedPage { await reload() } }, move: move, displayTitle: page.displayTitle, displayText: page.displayText, imageRatios: page.imageRatios, initialOffset: offset, onScroll: { onScroll(key, $0, false) }, openLink: { if isRequestedPage { openLink($0) } },
                         previewImage: { if isRequestedPage { previewImage($0) } })
                         .id(key)
                 }
+                // A stable sibling identity lets the mounted WKWebView become
+                // the foreground reader without reloading its provider frame.
+                ForEach(page.webLayers(upcoming: upcoming), id: \.input.article.key) { layer in
+                    let visible = layer.input == page.input
+                    let active = visible && isRequestedPage
+                    WebLayer(page: layer, active: active, visible: visible,
+                        onDisplay: { displayed = layer.input; onDisplay("WebKit") },
+                        onFailure: { message in
+                            if active { onFailure(message) }
+                            else if upcoming?.input == layer.input { upcoming = nil }
+                        }, reload: reload, move: move, offset: visible ? offset : 0,
+                        onScroll: onScroll, openLink: openLink, previewImage: previewImage)
+                        .opacity(visible ? 1 : 0)
+                        .allowsHitTesting(visible)
+                        .accessibilityHidden(!visible)
+                }
             } else { Color.clear.accessibilityHidden(true) }
         }
+        .task(id: lookahead, priority: .utility) {
+            guard !Task.isCancelled else { return }
+            guard let request = lookahead else {
+                // Leave promotion to the selection task when navigating forward.
+                if upcoming?.input != input { upcoming = nil }
+                return
+            }
+            upcoming = nil
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            let link = request.next
+            guard let content = await MediaCache.shared.peekArticle(link.key),
+                  !Task.isCancelled, content.isReadable(at: link.url) else { return }
+            let target = ReaderPage.Input(article: ReaderDocument(link, content: content),
+                hiddenText: link.hiddenText, palette: request.current.palette, version: request.current.version)
+            let page = await ReaderPage.youtubeLookahead(target)
+            if !Task.isCancelled { upcoming = page }
+        }
         .task(id: input) {
-            guard let input, prepared?.input != input else { return }
+            guard !Task.isCancelled, let input, prepared?.input != input else { return }
+            if let upcoming, upcoming.input == input {
+                prepared = upcoming
+                self.upcoming = nil
+                return
+            }
             if let launchPage, launchPage.input == input {
                 prepared = launchPage
                 return
@@ -61,4 +104,32 @@ struct HybridArticleReader: View {
         }
     }
 
+}
+
+private struct WebLayer: View {
+    let page: ReaderPage
+    let active: Bool
+    let visible: Bool
+    let onDisplay: () -> Void
+    let onFailure: (String) -> Void
+    let reload: () async -> Void
+    let move: (Int) -> Void
+    let offset: Double
+    let onScroll: (String, Double, Bool) -> Void
+    let openLink: (URL) -> Void
+    let previewImage: (ImagePreviewRequest) -> Void
+    @State private var ready: ReaderPage.Input?
+
+    var body: some View {
+        let input = page.input
+        ArticleWebView(launchPage: page, article: input.article, hiddenText: input.hiddenText,
+            renderVersion: input.version, onDisplay: { ready = input }, onFailure: onFailure,
+            reload: { if active { await reload() } }, move: { if visible { move($0) } },
+            initialOffset: offset, onScroll: { if visible { onScroll(input.article.key, $0, $1) } },
+            openLink: { if active { openLink($0) } }, previewImage: { if active { previewImage($0) } },
+            warming: !visible)
+            .onChange(of: active && ready == input) { _, shown in
+                if shown { onDisplay() }
+            }
+    }
 }
