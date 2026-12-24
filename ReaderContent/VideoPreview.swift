@@ -26,11 +26,15 @@ public enum TelegramContent {
 
     /// Forwarding metadata belongs to the post, not its text or generated title.
     private static func forwardedAttribution(in post: Element) throws -> String {
-        guard let header = try post.select(".tgme_widget_message_forwarded_from").first() else { return "" }
-        let label = try header.text().trimmingCharacters(in: .whitespacesAndNewlines)
+        let header = try post.select(".tgme_widget_message_forwarded_from").first()
+        let sourceName = try post.select(".tgme_widget_message_forwarded_from_name").first()
+        guard let attribution = header ?? sourceName else { return "" }
+        let text = try attribution.text().trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = header == nil && !text.isEmpty ? "Forwarded from " + text : text
         guard !label.isEmpty else { return "" }
         let paragraph = Element(try Tag.valueOf("p"), "")
-        if let source = try header.select("a[href]").first(),
+        let source = attribution.tagName() == "a" ? attribution : try attribution.select("a[href]").first()
+        if let source,
            let url = URL(string: try source.absUrl("href")),
            ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
             let link = Element(try Tag.valueOf("a"), "")
