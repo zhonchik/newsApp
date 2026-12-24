@@ -115,6 +115,8 @@ final class NativeArticleTests: XCTestCase {
             XCTAssertEqual(try video.attr("height"), String(height))
             XCTAssertTrue(video.hasAttr("poster") || video.hasAttr("data-reader-poster"))
             XCTAssertEqual(try doc.select("iframe").size(), 1)
+            XCTAssertTrue(html.contains("iframe { background:transparent;"))
+            XCTAssertTrue(html.contains("video { background:#181818;"))
         }
         let youtube = await page("<a href='https://youtu.be/abcdefghijk'>Video</a>", url: "https://example.org/story")
         XCTAssertTrue(try XCTUnwrap(youtube.nativeBody).blocks.contains(.youtube("abcdefghijk")))

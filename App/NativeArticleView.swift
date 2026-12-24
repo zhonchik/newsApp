@@ -234,11 +234,17 @@ private struct EmbeddedYouTube {
         config.allowsInlineMediaPlayback = true
         #endif
         let view = WKWebView(frame: .zero, configuration: config)
+        view.underPageBackgroundColor = .clear
+        #if os(iOS)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        #endif
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com">
-        <style>*{margin:0}iframe{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
+        <style>html,body,iframe{margin:0;background:transparent}iframe{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
         <iframe src="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
         """
         view.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
