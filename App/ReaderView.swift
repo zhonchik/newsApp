@@ -94,7 +94,7 @@ struct ReaderView: View {
     @ViewBuilder private var content: some View {
         let document = visibleDocument
         if document != nil || (reader.starting && library.error == nil && reader.startupError == nil) {
-            HybridArticleReader(launchPage: reader.starting && reader.document == nil ? library.launchPage : nil, article: document, neighbors: phase == .active ? [reader.feeds.nextArticle, reader.feeds.previousArticle].compactMap { $0 } : [], hiddenText: reader.feeds.displayedHiddenText ?? document?.hiddenText ?? "", renderVersion: reader.renderVersion, onDisplay: { renderer in
+            HybridArticleReader(launchPage: reader.starting && reader.document == nil ? library.launchPage : nil, article: document, hiddenText: reader.feeds.displayedHiddenText ?? document?.hiddenText ?? "", renderVersion: reader.renderVersion, onDisplay: { renderer in
                 guard let document else { return }
                 if !reader.pageVisible {
                     LaunchMetrics.mark("First \(renderer) article layout confirmed", finished: true)

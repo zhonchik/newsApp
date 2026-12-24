@@ -1,6 +1,11 @@
 import Foundation
 
 enum ReaderPresentation {
+    static var embedBaseURL: URL? {
+        guard let bundle = Bundle.main.bundleIdentifier else { return nil }
+        return URL(string: "https://\(bundle.lowercased())/")
+    }
+
     /// App-owned handlers; publisher scripts remain disabled.
     static let videoPlayback = """
       document.addEventListener('play', function(event) {
@@ -83,13 +88,6 @@ enum ReaderPresentation {
     }
 
     // Run in WebKit’s isolated client world after parsing the local article.
-    // Leave other frames, photos and posters deferred until promotion.
-    // Removing the deferred URL keeps afterFirstFrame from resetting the player.
-    static let warmPlayer = """
-        \(requestCue)
-        window.webkit.messageHandlers.readerWarm.postMessage(document.documentElement.getAttribute('data-reader-key'));
-        """
-
     static let afterFirstFrame = """
         (() => {
           const key = document.documentElement.getAttribute('data-reader-key');
@@ -138,93 +136,6 @@ enum ReaderPresentation {
               video.removeAttribute('data-reader-poster');
             }
           }); });
-        })();
-        """
-}
-
-
-extension ReaderPresentation {
-    static var embedBaseURL: URL? {
-        guard let bundle = Bundle.main.bundleIdentifier else { return nil }
-        return URL(string: "https://\(bundle.lowercased())/")
-    }
-
-    // Only the generated player bootstrap and its versioned widget script.
-    static let playerScripts = "https://www.youtube.com/iframe_api https://www.youtube.com/s/player/"
-
-    // Install in the page world before the isolated reader requests a cue.
-    // The reader's message handlers remain inaccessible to provider scripts.
-    static let cueListener = """
-        document.addEventListener('readerCue', function(event) {
-          const frame = event.target;
-          if (frame.tagName !== 'IFRAME') return;
-          const source = frame.getAttribute('data-reader-src') || '';
-          const prefix = 'https://www.youtube-nocookie.com/embed/';
-          if (!source.startsWith(prefix)) return;
-          const id = source.slice(prefix.length).split('?')[0];
-          if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return;
-          event.preventDefault();
-          frame.removeAttribute('data-reader-src');
-          const slot = document.createElement('div');
-          slot.className = 'reader-player';
-          frame.replaceWith(slot);
-          let finished = false, requested = false;
-          const report = name => document.dispatchEvent(new Event(name));
-          const fallback = () => {
-            if (finished) return;
-            finished = true;
-            clearTimeout(timer);
-            report('readerCueFallback');
-            slot.replaceWith(frame);
-            frame.src = source;
-          };
-          const timer = setTimeout(fallback, 6000);
-          window.onYouTubeIframeAPIReady = () => {
-            if (finished) return;
-            const mount = document.createElement('div');
-            slot.appendChild(mount);
-            try {
-              new YT.Player(mount, {
-                host: 'https://www.youtube-nocookie.com',
-                width: '100%', height: '100%',
-                playerVars: {playsinline: 1, autoplay: 0, controls: 1, origin: location.origin},
-                events: {
-                  onReady(e) {
-                    if (finished || requested) return;
-                    requested = true;
-                    report('readerPlayerReady');
-                    try { e.target.cueVideoById(id); } catch (_) { fallback(); }
-                  },
-                  onStateChange(e) {
-                    if (finished || !requested) return;
-                    // Do not replace a player the user already started.
-                    if (e.data === 5 || e.data === 1 || e.data === 3) {
-                      finished = true;
-                      clearTimeout(timer);
-                      if (e.data === 5) report('readerCued');
-                    }
-                  },
-                  onError: fallback
-                }
-              });
-            } catch (_) { fallback(); }
-          };
-          const api = document.createElement('script');
-          api.src = 'https://www.youtube.com/iframe_api';
-          api.onerror = fallback;
-          document.head.appendChild(api);
-        }, {once: true});
-        """
-
-    static let requestCue = """
-        (() => {
-          const frame = document.querySelector('iframe[data-reader-src^="https://www.youtube-nocookie.com/embed/"]');
-          if (!frame) return;
-          frame.setAttribute('loading', 'eager');
-          if (frame.dispatchEvent(new Event('readerCue', {bubbles:true, cancelable:true}))) {
-            frame.setAttribute('src', frame.getAttribute('data-reader-src'));
-            frame.removeAttribute('data-reader-src');
-          }
         })();
         """
 }

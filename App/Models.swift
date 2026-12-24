@@ -122,8 +122,6 @@ struct LibrarySnapshot: Sendable {
     private(set) var hasArticles = false
     private(set) var hasSubscriptions = false
     private(set) var unreadCount = 0
-    private(set) var previousArticle: ArticleLink?
-    private(set) var nextArticle: ArticleLink?
     private(set) var displayedHiddenText: String?
     var updating = false
     var reloadingArticle = false
@@ -143,15 +141,6 @@ struct LibrarySnapshot: Sendable {
     }
 
     func updateFilter(for document: ReaderDocument?) {
-        let position = document.flatMap { snapshot.indexByKey[$0.key] }
-        let previous = position.flatMap { index in
-            index > 0 ? snapshot.articles[index - 1] : nil
-        }
-        if previousArticle != previous { previousArticle = previous }
-        let next = position.flatMap { index in
-            snapshot.articles.indices.contains(index + 1) ? snapshot.articles[index + 1] : nil
-        }
-        if nextArticle != next { nextArticle = next }
         let hiddenText = document.map { document in
             if let index = snapshot.indexByKey[document.key] { return snapshot.articles[index].hiddenText }
             // A partially synced snapshot can temporarily omit the page still being read.

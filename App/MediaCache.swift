@@ -53,14 +53,14 @@ actor MediaCache {
     private var bodyNeedsSave = false
     private nonisolated var bodyFile: URL { directory.appendingPathComponent("last-formatted-body") }
 
-    func formattedBody(_ article: ReaderDocument, hiddenText: String, speculative: Bool = false) async throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
+    func formattedBody(_ article: ReaderDocument, hiddenText: String) async throws -> (html: String, reused: Bool, nativeBody: NativeArticleBody?) {
         let request = UUID()
-        if !speculative { formattingRequest = request }
+        formattingRequest = request
         let previous = lastBody
-        let result = try await Task.detached(priority: speculative ? .utility : .userInitiated) {
+        let result = try await Task.detached(priority: .userInitiated) {
             try self.format(article, hiddenText: hiddenText, previous: previous)
         }.value
-        if !speculative, formattingRequest == request {
+        if formattingRequest == request {
             lastBody = result.body
             if !result.reused {
                 bodyRevision += 1
@@ -399,7 +399,7 @@ actor MediaCache {
         let stored = UserDefaults.standard.integer(forKey: Self.limitKey)
         return max(64, stored == 0 ? 512 : min(8192, stored)) * 1024 * 1024
     }
-    private nonisolated func articleFile(_ key: String) -> URL {
+    private func articleFile(_ key: String) -> URL {
         let name = SHA256.hash(data: Data(("article:" + key).utf8)).map { String(format: "%02x", $0) }.joined()
         return directory.appendingPathComponent(name)
     }
@@ -415,17 +415,10 @@ actor MediaCache {
         return ReaderDocument(link, content: content)
     }
     func article(_ key: String) -> CachedArticle? {
-        guard let article = readArticle(key) else { return nil }
-        touch(articleFile(key))
+        let file = articleFile(key)
+        guard let data = try? Data(contentsOf: file), let article = try? JSONDecoder().decode(CachedArticle.self, from: data) else { return nil }
+        touch(file)
         return article
-    }
-    // A speculative read must not change eviction order or queue behind visible images.
-    nonisolated func peekArticle(_ key: String) async -> CachedArticle? {
-        readArticle(key)
-    }
-    private nonisolated func readArticle(_ key: String) -> CachedArticle? {
-        guard let data = try? Data(contentsOf: articleFile(key)) else { return nil }
-        return try? JSONDecoder().decode(CachedArticle.self, from: data)
     }
     func storeArticle(_ article: CachedArticle, key: String) async throws {
         try writeArticle(article, key: key)

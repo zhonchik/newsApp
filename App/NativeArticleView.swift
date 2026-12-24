@@ -20,7 +20,6 @@ struct NativeArticleView: View {
     var onScroll: (Double) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
     var previewImage: (ImagePreviewRequest) -> Void = { _ in }
-    var preparedPlayer: PreparedYouTube?
     var cache = MediaCache.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
@@ -142,7 +141,7 @@ struct NativeArticleView: View {
             }
             .frame(maxWidth: .infinity, alignment: .center)
         case .youtube(let id):
-            YouTubeBlock(preparedPlayer: preparedPlayer, id: id).id(id)
+            YouTubeBlock(id: id).id(id)
         }
     }
 
@@ -207,157 +206,40 @@ private struct ArticlePhoto: View {
     }
 }
 
-#if DEBUG
-/// Correlate provider frame loads with handoff, without logging URLs or article IDs.
-/// An iframe load event does not guarantee a thumbnail has painted.
-@MainActor final class YouTubeTrace: NSObject, WKScriptMessageHandler {
-    static func install(on view: WKWebView) {
-        let controller = view.configuration.userContentController
-        controller.add(YouTubeTrace(), contentWorld: .defaultClient, name: "readerFrameLoad")
-        controller.addUserScript(frameScript)
-    }
-
-    static var frameScript: WKUserScript {
-        WKUserScript(source: """
-            for (const name of ['readerPlayerReady', 'readerCued', 'readerCueFallback']) {
-              document.addEventListener(name, () => window.webkit.messageHandlers.readerFrameLoad.postMessage(name));
-            }
-            document.addEventListener('load', event => {
-              const frame = event.target;
-              if (frame.tagName === 'IFRAME' && frame.src.startsWith('https://www.youtube-nocookie.com/embed/')) {
-                window.webkit.messageHandlers.readerFrameLoad.postMessage(performance.now());
-              }
-            }, true);
-            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
-    }
-
-    static func mark(_ view: WKWebView, _ event: String) {
-        let token = String(ObjectIdentifier(view).hashValue, radix: 16)
-        NSLog("YouTubeTrace [%@] %@ loading=%d attached=%d width=%.0f", token, event,
-              view.isLoading ? 1 : 0, view.window == nil ? 0 : 1, Double(view.bounds.width))
-    }
-
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let view = message.webView else { return }
-        if let name = message.body as? String { Self.mark(view, name); return }
-        guard let ms = message.body as? Double else { return }
-        Self.mark(view, "iframe load +\(Int(ms))ms")
-    }
-}
-#endif
-
-/// Only the matching block may adopt this player, and only once.
-@MainActor final class PreparedYouTube {
-    nonisolated let id: String
-    private var player: WKWebView?
-
-    init(id: String, make: (String) -> WKWebView) {
-        self.id = id
-        player = make(id)
-    }
-
-    convenience init(id: String, width: CGFloat) {
-        let size = CGSize(width: width, height: max(200, width * 9 / 16))
-        self.init(id: id) { EmbeddedYouTube(id: $0).makePlayer(size: size) }
-    }
-
-    func makeHost() -> PlayerHostView {
-        let host = PlayerHostView(frame: player?.bounds ?? .zero)
-        mount(in: host)
-        return host
-    }
-
-    private func mount(in host: PlayerHostView) {
-        guard let player else { return }
-        player.frame = host.bounds
-        #if os(iOS)
-        player.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        #else
-        player.autoresizingMask = [.width, .height]
-        #endif
-        host.addSubview(player)
-    }
-
-    func take(for id: String) -> WKWebView? {
-        guard self.id == id else { return nil }
-        #if DEBUG
-        if let player { YouTubeTrace.mark(player, "native reuse") }
-        #endif
-        player?.removeFromSuperview()
-        player?.autoresizingMask = []
-        defer { player = nil }
-        return player
-    }
-}
-
-// Keep WebKit attached to a sized window while it loads the official preview.
-// SwiftUI owns the host, so adopting its child does not reuse a representable.
-#if os(iOS)
-typealias PlayerHostView = UIView
-struct YouTubeWarmupHost: UIViewRepresentable {
-    let prepared: PreparedYouTube
-    func makeUIView(context: Context) -> UIView { prepared.makeHost() }
-    func updateUIView(_ host: UIView, context: Context) {}
-}
-#else
-typealias PlayerHostView = NSView
-struct YouTubeWarmupHost: NSViewRepresentable {
-    let prepared: PreparedYouTube
-    func makeNSView(context: Context) -> NSView { prepared.makeHost() }
-    func updateNSView(_ host: NSView, context: Context) {}
-}
-#endif
-
 private struct YouTubeBlock: View {
-    let preparedPlayer: PreparedYouTube?
     let id: String
-    @State private var visible = false
+    // Once mounted, keep the same iframe when scrolling away and back.
+    @State private var mounted = false
     var body: some View {
-        Color.clear.aspectRatio(16 / 9, contentMode: .fit).frame(minWidth: 200, minHeight: 200)
-            .overlay {
-                if visible || preparedPlayer?.id == id {
-                    EmbeddedYouTube(id: id, preparedPlayer: preparedPlayer)
-                }
-            }
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+            .frame(minWidth: 200, minHeight: 200)
+            .overlay { if mounted { EmbeddedYouTube(id: id) } }
             .onGeometryChange(for: Bool.self) { geometry in
                 guard let viewport = geometry.bounds(of: .scrollView) else { return false }
                 return viewport.insetBy(dx: 0, dy: -128)
                     .intersects(CGRect(origin: .zero, size: geometry.size))
             } action: { nearby in
-                if nearby { visible = true }
+                if nearby { mounted = true }
             }
     }
 }
 
 private struct EmbeddedYouTube {
     let id: String
-    var preparedPlayer: PreparedYouTube? = nil
-    @MainActor func makePlayer(size: CGSize = .zero) -> WKWebView {
-        if let warmed = preparedPlayer?.take(for: id) { return warmed }
+    func makePlayer() -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif
-        if size != .zero {
-            let scripts = config.userContentController
-            scripts.addUserScript(WKUserScript(source: ReaderPresentation.cueListener,
-                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-            scripts.addUserScript(WKUserScript(source: ReaderPresentation.requestCue,
-                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
-        }
-        let view = WKWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
-        #if DEBUG
-        YouTubeTrace.install(on: view)
-        YouTubeTrace.mark(view, size == .zero ? "native cold start" : "native warm start")
-        #endif
+        let view = WKWebView(frame: .zero, configuration: config)
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com; script-src \(size == .zero ? "'none'" : ReaderPresentation.playerScripts)">
-        <style>*{margin:0}iframe,.reader-player{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
-        <iframe \(size == .zero ? "src" : "data-reader-src")="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com">
+        <style>*{margin:0}iframe{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
+        <iframe src="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
         """
         view.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
         return view

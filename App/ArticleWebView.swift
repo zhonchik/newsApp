@@ -17,8 +17,6 @@ struct ArticleWebView {
     var openLink: (URL) -> Void = { _ in }
     var previewImage: (ImagePreviewRequest) -> Void = { _ in }
 
-    var warming = false
-
     @AppStorage("lightText") private var lightText = "#202020"
     @AppStorage("lightBackground") private var lightBackground = "#FFFFFF"
     @AppStorage("darkText") private var darkText = "#DEDCD8"
@@ -38,21 +36,18 @@ struct ArticleWebView {
         // Isolated app script: publisher scripts remain blocked by the document CSP.
         coordinator.initialOffset = initialOffset; coordinator.onScroll = onScroll; coordinator.openLink = openLink
         coordinator.previewImage = previewImage
-        for name in ["readerWarm", "readerScroll", "readerLink", "readerPreview"] {
+        for name in ["readerScroll", "readerLink", "readerPreview"] {
             config.userContentController.add(coordinator, contentWorld: .defaultClient, name: name)
         }
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "cacheVideo")
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "readerRefresh")
         config.userContentController.add(coordinator, contentWorld: .defaultClient, name: "readerReady")
         #if os(iOS)
-        if !warming { ReaderAudio.preparePlayback() }
+        ReaderAudio.preparePlayback()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         #endif
         let webView = ReaderWebView(frame: .zero, configuration: config)
-        #if DEBUG
-        YouTubeTrace.install(on: webView)
-        #endif
         webView.navigationDelegate = coordinator
         applyBackground(webView)
         webView.move = move
@@ -81,17 +76,7 @@ struct ArticleWebView {
         guard let article else { return }
         let palette = ReaderPalette(lightText: lightText, lightBackground: lightBackground, darkText: darkText, darkBackground: darkBackground)
         let input = ReaderPage.Input(article: article, hiddenText: hiddenText, palette: palette, version: renderVersion)
-        #if os(iOS)
-        if coordinator.warming && !warming { ReaderAudio.preparePlayback() }
-        #endif
-        #if DEBUG
-        if coordinator.warming && !warming { YouTubeTrace.mark(webView, "web promotion") }
-        #endif
-        coordinator.warming = warming
-        guard coordinator.input != input else {
-            coordinator.activateIfNeeded(webView)
-            return
-        }
+        guard coordinator.input != input else { return }
         coordinator.input = input
         coordinator.renderTask?.cancel()
         if let launchPage, launchPage.input == input {
@@ -132,17 +117,6 @@ struct ArticleWebView {
         private var loadTimeout: Task<Void, Never>?
         private var activeNavigation: WKNavigation?
         var input: ReaderPage.Input?
-        var warming = false
-        private var awaitingActivation = false
-        func activateIfNeeded(_ webView: WKWebView) {
-            guard awaitingActivation, !warming else { return }
-            awaitingActivation = false
-            let navigation = activeNavigation
-            webView.evaluateJavaScript(ReaderPresentation.afterFirstFrame, in: nil, in: .defaultClient) { [weak self] result in
-                guard let self, navigation === self.activeNavigation else { return }
-                if case .failure = result { self.recover(webView) }
-            }
-        }
         var renderTask: Task<Void, Never>?
         deinit { renderTask?.cancel(); loadTimeout?.cancel() }
         init(move: @escaping (Int) -> Void, reload: @escaping () async -> Void, onDisplay: @escaping () -> Void, onFailure: @escaping (String) -> Void) {
@@ -166,17 +140,7 @@ struct ArticleWebView {
             LaunchMetrics.mark("Article navigation started")
             let controller = webView.configuration.userContentController
             controller.removeAllUserScripts()
-            #if DEBUG
-            controller.addUserScript(YouTubeTrace.frameScript)
-            if warming { YouTubeTrace.mark(webView, "web warm start") }
-            #endif
-            awaitingActivation = false
-            if warming {
-                controller.addUserScript(WKUserScript(source: ReaderPresentation.cueListener,
-                    injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-            }
-            let setup = warming ? ReaderPresentation.warmPlayer : ReaderPresentation.afterFirstFrame
-            let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + setup + "\n" + Self.playbackScript
+            let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + Self.playbackScript
             controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
             activeNavigation = webView.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
             LaunchMetrics.mark("Article navigation submitted")
@@ -189,6 +153,7 @@ struct ArticleWebView {
             }
         }
         private static let playbackScript = """
+            \(ReaderPresentation.afterFirstFrame)
             \(ReaderPresentation.videoPlayback)
             let pull = 0, lastWheel = 0;
             document.addEventListener('wheel', function(event) {
@@ -233,12 +198,7 @@ struct ArticleWebView {
         }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
-            if message.name == "readerWarm", let key = message.body as? String,
-               key == input?.article.key, let view = message.webView {
-                loadTimeout?.cancel()
-                awaitingActivation = true
-                activateIfNeeded(view)
-            } else if message.name == "readerScroll", let value = message.body as? [String: Any],
+            if message.name == "readerScroll", let value = message.body as? [String: Any],
                let key = value["key"] as? String, key == input?.article.key,
                let offset = value["offset"] as? Double {
                 onScroll(offset, value["flush"] as? Bool == true)

@@ -49,42 +49,12 @@ struct ReaderPage: Sendable {
         return ratios
     }
 
-    func webLayers(neighbors: [Self]) -> [Self] {
-        var layers = nativeBody == nil ? [self] : []
-        for page in neighbors where page.nativeBody == nil && page.input.article.key != input.article.key {
-            layers.append(page)
-        }
-        return layers
-    }
-
-    private(set) var firstYouTubeID: String? = nil
-
-    static func youtubeLookahead(_ input: Input, cache: MediaCache = .shared) async -> Self? {
-        let article = input.article
-        guard [article.html, article.feedHTML].contains(where: {
-            $0.localizedCaseInsensitiveContains("youtu")
-        }), !Task.isCancelled else { return nil }
-        var page = await prepare(input, cache: cache, speculative: true)
-        guard !Task.isCancelled else { return nil }
-        if let native = page.nativeBody {
-            for case .youtube(let id) in native.blocks {
-                page.firstYouTubeID = id
-                return page
-            }
-            return nil
-        }
-        guard case .web(let html) = page.content,
-              // Mixed pages need fresh direct-video and poster cache decisions at selection.
-              !html.contains("<video"), html.contains("data-reader-src=\"https://www.youtube-nocookie.com/embed/") else { return nil }
-        return page
-    }
-
-    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0, speculative: Bool = false) async -> ReaderPage {
+    static func prepare(_ input: Input, cache: MediaCache = .shared, leadImageWidth: Int = 0) async -> ReaderPage {
         let article = input.article
         func escape(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: "\"", with: "&quot;")
         }
-        let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText, speculative: speculative)
+        let formatted = try? await cache.formattedBody(article, hiddenText: input.hiddenText)
         if let formatted, let blocks = formatted.nativeBody {
             // A leading photo can start loading while the paragraphs are prepared.
             if leadImageWidth > 0, case let .image(url, _, _, _)? = blocks.blocks.first, !Task.isCancelled {
@@ -93,7 +63,7 @@ struct ReaderPage: Sendable {
                 }
             }
             // Prepare once away from the main actor, never during SwiftUI updates.
-            let display = await Task.detached(priority: speculative ? .utility : .userInitiated) {
+            let display = await Task.detached(priority: .userInitiated) {
                 let title = ReaderHyphenation.text(article.title,
                     language: ReaderHyphenation.language(for: article.title + " " + article.text))
                 let body = NativeArticleBody(blocks: blocks.blocks.map { block in
@@ -132,7 +102,7 @@ struct ReaderPage: Sendable {
         let headline = ContentRules.isTelegram(article.url) ? "" : "<h1>\(escape(article.title))</h1>"
         let html = """
         <!doctype html><html lang="\(escape(language))" data-reader-key="\(escape(article.key))"><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media: reader-image:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src \(speculative ? ReaderPresentation.playerScripts : "'none'"); base-uri 'none'; form-action 'none'">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data: reader-media: reader-image:; media-src https: reader-media:; frame-src https://www.youtube-nocookie.com; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'">
         <style>
         \(ReaderAppearance.stylesheet(input.palette))
         body { margin:0 auto; padding:0 24px 24px; max-width:680px; overflow-wrap:anywhere; }
@@ -140,8 +110,7 @@ struct ReaderPage: Sendable {
         img { display:block; width:auto; max-width:100%; margin-inline:auto; height:auto; border-radius:6px; }
         img[data-reader-original] { width:auto; height:auto; }
         video, iframe { display:block; width:100%; height:auto; border:0; background:#181818; object-fit:contain; }
-        iframe, .reader-player { width:100%; aspect-ratio:16/9; min-width:200px; min-height:200px; }
-        .reader-player iframe { height:100%; }
+        iframe { aspect-ratio:16/9; min-width:200px; min-height:200px; }
         /* Reserve space while loading, then use the photo’s intrinsic proportions. */
         img:not([width][height]) { aspect-ratio:auto 16/9; }
         .reader-photo { display:block; width:fit-content; max-width:100%; margin-inline:auto; position:relative; }
