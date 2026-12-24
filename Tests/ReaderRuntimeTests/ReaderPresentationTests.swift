@@ -1,10 +1,63 @@
 import AppKit
+import JavaScriptCore
 import WebKit
 import XCTest
 import ReaderContent
 @testable import ReaderRuntime
 
 final class ReaderPresentationTests: XCTestCase {
+    func testCurrentArticleAttachesOfficialEmbedOnceAfterLayout() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        const events = [], callbacks = [];
+        const source = 'https://www.youtube-nocookie.com/embed/abcdefghijk?playsinline=1';
+        const frame = {pending:true, getAttribute(){return source},
+          setAttribute(name,value){events.push(name+'='+value)},
+          removeAttribute(){this.pending=false}};
+        const document = {documentElement:{getAttribute(){return 'current'}},
+          querySelector(){return null},
+          querySelectorAll(selector){return selector==='iframe[data-reader-src]' && frame.pending ? [frame] : []}};
+        const window = {innerWidth:390,devicePixelRatio:2,addEventListener(name,fn){this[name]=fn},
+          webkit:{messageHandlers:{readerReady:{postMessage(key){events.push(key)}}}}};
+        function requestAnimationFrame(fn){callbacks.push(fn)}
+        """)
+        context.evaluateScript(ReaderPresentation.afterFirstFrame)
+        context.evaluateScript("callbacks.shift()()")
+        XCTAssertEqual(context.evaluateScript("events.length")?.toInt32(), 0)
+        context.evaluateScript("callbacks.shift()(); window.resize(); window.resize()")
+        XCTAssertNil(context.exception)
+        XCTAssertTrue(context.evaluateScript("events.join(',')==='current,src='+source && !frame.pending")?.toBool() == true)
+    }
+
+    func testVideoControlsCacheOnPlayAndRecoverCachedFailures() throws {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+
+        const handlers = {}, messages = [];
+        let loads = 0, plays = 0, pauses = 0;
+        const video = {tagName:'VIDEO', dataset:{}, src:'reader-media://cached', currentSrc:'reader-media://cached', nextElementSibling:null,
+          remote:'https://example.org/movie.mp4', getAttribute(){return this.remote}, removeAttribute(){this.remote=null},
+          load(){loads++}, play(){plays++; return Promise.resolve()}, pause(){pauses++},
+          insertAdjacentElement(_,button){this.nextElementSibling=button}};
+        const document = {addEventListener(name,fn){handlers[name]=fn}, querySelectorAll(){return [video]},
+          createElement(){return {setAttribute(){},matches(){return true},addEventListener(_,fn){this.click=fn},remove(){video.nextElementSibling=null}}}};
+        const window = {addEventListener(name,fn){handlers[name]=fn},webkit:{messageHandlers:{cacheVideo:{postMessage(value){messages.push(value)}}}}};
+        """)
+        context.evaluateScript(ReaderPresentation.videoPlayback)
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(context.evaluateScript("loads + plays + messages.length")?.toInt32(), 0)
+        context.evaluateScript("handlers.play({target:video}); handlers.error({target:video});")
+        XCTAssertEqual(context.evaluateScript("messages.length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("video.src")?.toString(), "https://example.org/movie.mp4")
+        XCTAssertEqual(context.evaluateScript("loads")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("plays")?.toInt32(), 1)
+        context.evaluateScript("handlers.error({target:video}); video.nextElementSibling.click(); handlers.pagehide();")
+        XCTAssertEqual(context.evaluateScript("loads")?.toInt32(), 2)
+        XCTAssertEqual(context.evaluateScript("plays")?.toInt32(), 2)
+        XCTAssertEqual(context.evaluateScript("pauses")?.toInt32(), 1)
+        XCTAssertNil(context.exception)
+    }
+
     @MainActor func testPreviewFitsOnOpenAndLimitsPanToZoomedPhoto() {
         let viewport = CGSize(width: 300, height: 600)
         let layout = PhotoLayout(image: CGSize(width: 1200, height: 600), viewport: viewport)

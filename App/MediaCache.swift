@@ -73,7 +73,7 @@ actor MediaCache {
     private nonisolated func format(_ article: ReaderDocument, hiddenText: String, previous: FormattedBody?) throws -> (body: FormattedBody, reused: Bool) {
         // Increment the format version when changing sanitization or media markup.
         var hash = SHA256()
-        for value in ["reader-body-16", String(ContentRules.revision), article.key, article.url,
+        for value in ["reader-body-18", String(ContentRules.revision), article.key, article.url,
                       hiddenText, article.text, article.html, article.feedHTML] {
             let bytes = Data(value.utf8)
             withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { hash.update(bufferPointer: $0) }
@@ -136,6 +136,8 @@ actor MediaCache {
             media[raw] = available
             if available {
                 try video.attr("src", cached)
+                let player = video.tagName() == "video" ? video : video.parents().first(where: { $0.tagName() == "video" })
+                try player?.attr("data-reader-video-remote", raw)
             }
         }
         for video in try doc.select("video") { try video.attr("preload", "none") }
@@ -588,31 +590,33 @@ actor MediaCache {
 
 }
 
-/// Serializes stop and callbacks: WebKit must never receive a callback after stop.
-private final class MediaLoad: @unchecked Sendable {
-    let request: URLRequest
-    private let task: WKURLSchemeTask
-    private let lock = NSRecursiveLock()
-    private var stopped = false
+/// WebKit can stop a range request while delivering a response. Serialize
+/// each callback with stop without holding a worker lock across WebKit calls.
+@MainActor
+final class MediaLoad {
+    nonisolated let request: URLRequest
+    private var task: WKURLSchemeTask?
+
     init(_ task: WKURLSchemeTask) { self.task = task; request = task.request }
-    func stop() { lock.lock(); stopped = true; lock.unlock() }
-    func send(_ callback: (WKURLSchemeTask) -> Void) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard !stopped else { return false }
-        callback(task); return true
+    func stop() { task = nil }
+
+    func send(_ callback: @MainActor (WKURLSchemeTask) -> Void) -> Bool {
+        guard let task else { return false }
+        callback(task)
+        return self.task != nil
     }
 }
 
+@MainActor
 final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
-    private let lock = NSLock()
     private var loads: [ObjectIdentifier: MediaLoad] = [:]
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
         let load = MediaLoad(urlSchemeTask)
-        lock.lock(); loads[id] = load; lock.unlock()
+        loads[id] = load
         let priority: TaskPriority = load.request.url?.scheme == "reader-image" ? .userInitiated : .utility
         Task.detached(priority: priority) { [self] in
-            defer { Task { @MainActor in self.remove(id) } }
+            defer { Task { @MainActor in if self.loads[id] === load { self.loads[id] = nil } } }
             do {
                 guard let url = load.request.url else { throw URLError(.badURL) }
                 let entry: MediaCache.Entry
@@ -624,12 +628,14 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
                 let requested = load.request.value(forHTTPHeaderField: "Range")
                 guard let range = MediaRequest.range(requested, size: entry.size) else {
                     let response = HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes */\(entry.size)"])!
-                    _ = load.send { $0.didReceive(response); $0.didFinish() }; return
+                    guard await load.send({ $0.didReceive(response) }) else { return }
+                    _ = await load.send { $0.didFinish() }
+                    return
                 }
                 var headers = ["Content-Type": entry.mime, "Content-Length": "\(range.count)", "Accept-Ranges": "bytes", "Access-Control-Allow-Origin": "*"]
                 if requested != nil { headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(entry.size)" }
                 let response = HTTPURLResponse(url: url, statusCode: requested == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: headers)!
-                guard load.send({ $0.didReceive(response) }) else { return }
+                guard await load.send({ $0.didReceive(response) }) else { return }
                 let file = try FileHandle(forReadingFrom: entry.file)
                 defer { try? file.close() }
                 try file.seek(toOffset: UInt64(range.lowerBound))
@@ -637,17 +643,15 @@ final class MediaSchemeHandler: NSObject, WKURLSchemeHandler {
                 while remaining > 0 {
                     let data = try file.read(upToCount: min(64 * 1024, remaining)) ?? Data()
                     guard !data.isEmpty else { throw URLError(.cannotDecodeContentData) }
-                    guard load.send({ $0.didReceive(data) }) else { return }
+                    guard await load.send({ $0.didReceive(data) }) else { return }
                     remaining -= data.count
                 }
-                _ = load.send { $0.didFinish() }
-            } catch { _ = load.send { $0.didFailWithError(error) } }
+                _ = await load.send { $0.didFinish() }
+            } catch { _ = await load.send { $0.didFailWithError(error) } }
         }
     }
-    private func remove(_ id: ObjectIdentifier) { lock.lock(); loads[id] = nil; lock.unlock() }
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-        lock.lock(); let load = loads.removeValue(forKey: ObjectIdentifier(urlSchemeTask)); lock.unlock()
-        load?.stop()
+        loads.removeValue(forKey: ObjectIdentifier(urlSchemeTask))?.stop()
     }
 }
 

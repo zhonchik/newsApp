@@ -1,4 +1,48 @@
+import Foundation
+
 enum ReaderPresentation {
+    static var embedBaseURL: URL? {
+        guard let bundle = Bundle.main.bundleIdentifier else { return nil }
+        return URL(string: "https://\(bundle.lowercased())/")
+    }
+
+    /// App-owned handlers; publisher scripts remain disabled.
+    static let videoPlayback = """
+      document.addEventListener('play', function(event) {
+        const video = event.target;
+        if (video.tagName !== 'VIDEO') return;
+        video.dataset.readerRequestedPlay = 'true';
+        const error = (video.nextElementSibling && video.nextElementSibling.matches('[data-reader-video-error]') ? video.nextElementSibling : null);
+        if (error) error.remove();
+        window.webkit.messageHandlers.cacheVideo.postMessage(video.currentSrc || video.src);
+      }, true);
+      document.addEventListener('error', function(event) {
+        const video = event.target;
+        if (video.tagName !== 'VIDEO') return;
+        const remote = video.getAttribute('data-reader-video-remote');
+        if (remote) {
+          video.removeAttribute('data-reader-video-remote');
+          video.src = remote;
+          video.load();
+          if (video.dataset.readerRequestedPlay === 'true') video.play().catch(function() {});
+          return;
+        }
+        if ((video.nextElementSibling && video.nextElementSibling.matches('[data-reader-video-error]') ? video.nextElementSibling : null)) return;
+        const retry = document.createElement('button');
+        retry.setAttribute('data-reader-video-error', '');
+        retry.textContent = 'Video could not play. Retry';
+        retry.addEventListener('click', function() {
+          retry.remove();
+          video.load();
+          video.play().catch(function() {});
+        });
+        video.insertAdjacentElement('afterend', retry);
+      }, true);
+      window.addEventListener('pagehide', function() {
+        document.querySelectorAll('video').forEach(function(video) { video.pause(); });
+      });
+      """
+
     static func navigation(initialOffset: Double) -> String {
         """
         const scrollKey = document.documentElement.getAttribute('data-reader-key');

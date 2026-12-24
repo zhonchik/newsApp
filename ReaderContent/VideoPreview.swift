@@ -66,10 +66,23 @@ public enum VideoPreview {
         for element in try doc.select("a[href], iframe[src]") {
             let attribute = element.tagName() == "a" ? "href" : "src"
             guard let id = youtubeID(try element.absUrl(attribute)), seen.insert(id).inserted else { continue }
-            cards += "<figure><iframe src=\"https://www.youtube-nocookie.com/embed/\(id)?playsinline=1\" title=\"YouTube video\" loading=\"lazy\" referrerpolicy=\"strict-origin-when-cross-origin\" allow=\"encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe><figcaption><a href=\"https://www.youtube.com/watch?v=\(id)\">Open on YouTube</a></figcaption></figure>"
+            cards += "<figure><iframe src=\"https://www.youtube-nocookie.com/embed/\(id)?playsinline=1\" title=\"YouTube video\" loading=\"lazy\" referrerpolicy=\"strict-origin-when-cross-origin\" allow=\"encrypted-media; fullscreen; picture-in-picture\" allowfullscreen></iframe></figure>"
         }
         return cards
     }
+    /// Video links are represented by the generated player. Keep descriptive prose.
+    public static func removeYouTubeLinks(in document: Document) throws {
+        for link in try document.select("a[href]").array() {
+            guard youtubeID(try link.absUrl("href")) != nil else { continue }
+            let label = try link.text().trimmingCharacters(in: .whitespacesAndNewlines)
+            if youtubeID(label) != nil || ["youtube", "open on youtube", "watch on youtube"].contains(label.lowercased()) {
+                try link.remove()
+            } else {
+                try link.unwrap()
+            }
+        }
+    }
+
     public static func telegram(_ post: Element, url: String) throws -> String {
         var cards = ""
         var seenSources = Set<String>()
@@ -77,10 +90,26 @@ public enum VideoPreview {
             var poster = try video.attr("poster")
             if poster.isEmpty, let container = video.parent() { poster = try backgroundPoster(container) }
             let source = try video.attr("src").isEmpty ? video.select("source[src]").first()?.attr("src") ?? "" : video.attr("src")
+            var width = Double(try video.attr("width")) ?? 0
+            var height = Double(try video.attr("height")) ?? 0
+            if !(width > 0 && height > 0), let container = video.parent(),
+               let wrapper = try container.select(".tgme_widget_message_video_wrap[style]").first() {
+                let style = try wrapper.attr("style")
+                // Public previews describe the video box using percentage padding.
+                let pattern = #"(?:^|;)\s*padding-top\s*:\s*([0-9]+(?:\.[0-9]+)?)%"#
+                let expression = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+                if let match = expression.firstMatch(in: style, range: NSRange(style.startIndex..., in: style)),
+                   let range = Range(match.range(at: 1), in: style), let percentage = Double(style[range]), percentage > 0 {
+                    width = 100
+                    height = percentage
+                }
+            }
+            let dimensions = width > 0 && height > 0 && width.isFinite && height.isFinite
+                ? " width=\"\(width)\" height=\"\(height)\"" : ""
             if URL(string: source)?.scheme == "https" {
                 // Public previews may repeat the same media for different layouts.
                 guard seenSources.insert(source).inserted else { continue }
-                cards += "<figure><video controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
+                cards += "<figure><video\(dimensions) controls playsinline preload=\"metadata\" src=\"\(escape(source))\" poster=\"\(escape(poster))\"></video><figcaption><a href=\"\(escape(url))\">Open on Telegram</a></figcaption></figure>"
             } else { cards += card(url: url, poster: poster, label: "Watch video on Telegram") }
         }
         if cards.isEmpty, !(try post.select(".tgme_widget_message_video_player, .tgme_widget_message_video_wrap")).isEmpty() {

@@ -8,6 +8,29 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    @MainActor func testWebVideoFramesPreserveDeclaredProportions() async throws {
+        let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let body = [(900, 1600), (800, 800), (1600, 900)].map { width, height in
+            "<video width='\(width)' height='\(height)' src='https://example.org/\(width).mp4'></video>"
+        }.joined()
+        let document = ReaderDocument(url: URL(string: "https://example.org/story")!, title: "Videos", html: body)
+        let page = await ReaderPage.prepare(.init(article: document, hiddenText: "", palette: .saved(), version: 0), cache: MediaCache(directory: cacheURL))
+        guard case .web(let html) = page.content else { return XCTFail("Expected web videos") }
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        web.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("document.querySelectorAll('video').length")) as? Int == 3 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let result = try await web.evaluateJavaScript("Array.from(document.querySelectorAll('video'), v => v.getBoundingClientRect().width / v.getBoundingClientRect().height)")
+        let ratios = try XCTUnwrap(result as? [Double])
+        XCTAssertEqual(ratios.count, 3)
+        for (actual, expected) in zip(ratios, [9.0 / 16, 1, 16.0 / 9]) {
+            XCTAssertEqual(actual, expected, accuracy: 0.01)
+        }
+    }
+
     private let fontSample = "Hamburgefonts Мягкий греческий Ιστορία"
 
     private func fontSampleLine(_ font: CTFont) -> CTLine {

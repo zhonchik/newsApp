@@ -30,6 +30,8 @@ public enum ReaderContent {
         try preferOriginalImages(in: document, baseURL: baseURL)
         try preferOriginalImages(in: fallback, baseURL: baseURL)
         let previews = try VideoPreview.youtube(in: (document.body()?.html() ?? "") + (fallback.body()?.html() ?? ""), baseURL: baseURL)
+        try VideoPreview.removeYouTubeLinks(in: document)
+        try VideoPreview.removeYouTubeLinks(in: fallback)
         let feedImages = try fallback.select("img[src]").compactMap { image -> (Element, String)? in
             guard let source = MediaURL.resolve(try image.attr("src"), baseURL: baseURL) else { return nil }
             return (image, source)

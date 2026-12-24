@@ -140,8 +140,6 @@ struct NativeArticleView: View {
                 .padding(6)
             }
             .frame(maxWidth: .infinity, alignment: .center)
-        case .video(let url, let poster):
-            ArticleVideo(url: url, poster: poster, pixelWidth: imageWidth, cache: cache).id(url)
         case .youtube(let id):
             YouTubeBlock(id: id).id(id)
         }
@@ -208,75 +206,21 @@ private struct ArticlePhoto: View {
     }
 }
 
-private struct ArticleVideo: View {
-    let url: URL
-    let poster: URL?
-    let pixelWidth: Int
-    var cache = MediaCache.shared
-    @State private var player: AVPlayer?
-    @State private var playing = false
-    @State private var usingCachedFile = false
-    @State private var playbackFailed = false
-    var body: some View {
-        Group {
-            if let player, let item = player.currentItem {
-                VideoPlayer(player: player)
-                    .onAppear { player.play() }
-                    .onReceive(item.publisher(for: \.status)) { status in
-                        guard status == .failed else { return }
-                        if usingCachedFile {
-                            usingCachedFile = false
-                            self.player = AVPlayer(url: url)
-                            self.player?.play()
-                        } else {
-                            player.pause()
-                            self.player = nil
-                            playing = false
-                            playbackFailed = true
-                        }
-                    }
-            }
-            else {
-                Button { playbackFailed = false; playing = true } label: {
-                    ZStack {
-                        Color.black
-                        if let poster { ArticlePhoto(url: poster, alt: "Video poster", pixelWidth: pixelWidth, cache: cache) }
-                        Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
-                    }
-                }.buttonStyle(.plain).accessibilityLabel(playbackFailed ? "Retry video" : "Play video")
-                .highPriorityGesture(DragGesture(minimumDistance: 10))
-                if playbackFailed {
-                    Text("Video could not play. Retry or reload the article to refresh its media link.")
-                        .font(.caption)
-                    Link("Open original video", destination: url)
-                }
-            }
-        }.aspectRatio(16/9, contentMode: .fit)
-        .task(id: playing) {
-            guard playing else { return }
-            let local = await cache.cachedFile(for: url)
-            guard !Task.isCancelled else { return }
-            ReaderAudio.preparePlayback(activate: true)
-            usingCachedFile = local != nil
-            let video = AVPlayer(url: local ?? url)
-            player = video
-            if local == nil { _ = try? await cache.entry(for: url) }
-        }
-        .onDisappear { player?.pause() }
-    }
-}
-
 private struct YouTubeBlock: View {
     let id: String
-    @State private var showing = false
+    // Once mounted, keep the same iframe when scrolling away and back.
+    @State private var mounted = false
     var body: some View {
-        Group {
-            if showing { EmbeddedYouTube(id: id) }
-            else {
-                Button("Play YouTube video", systemImage: "play.rectangle.fill") { showing = true }
-                    .highPriorityGesture(DragGesture(minimumDistance: 10))
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+            .frame(minWidth: 200, minHeight: 200)
+            .overlay { if mounted { EmbeddedYouTube(id: id) } }
+            .onGeometryChange(for: Bool.self) { geometry in
+                guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                return viewport.insetBy(dx: 0, dy: -128)
+                    .intersects(CGRect(origin: .zero, size: geometry.size))
+            } action: { nearby in
+                if nearby { mounted = true }
             }
-        }.frame(maxWidth: .infinity).aspectRatio(16/9, contentMode: .fit)
     }
 }
 
@@ -284,18 +228,26 @@ private struct EmbeddedYouTube {
     let id: String
     func makePlayer() -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.preferences.isElementFullscreenEnabled = true
+        config.mediaTypesRequiringUserActionForPlayback = .all
         #if os(iOS)
         config.allowsInlineMediaPlayback = true
         #endif
         let view = WKWebView(frame: .zero, configuration: config)
+        view.underPageBackgroundColor = .clear
+        #if os(iOS)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        #endif
         // id was validated by VideoPreview.youtubeID during parsing.
         let html = """
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com">
-        <style>*{margin:0}iframe{width:100vw;height:100vh;border:0}</style>
+        <style>html,body,iframe{margin:0;background:transparent}iframe{width:100vw;height:100vh;min-width:200px;min-height:200px;border:0}</style>
         <iframe src="https://www.youtube-nocookie.com/embed/\(id)?playsinline=1" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
         """
-        view.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
+        view.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
         return view
     }
 }

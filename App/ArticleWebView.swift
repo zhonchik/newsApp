@@ -26,6 +26,7 @@ struct ArticleWebView {
     @MainActor func makeWebView(_ coordinator: Coordinator) -> ReaderWebView {
         LaunchMetrics.mark("Reader WebKit creation started")
         let config = WKWebViewConfiguration()
+        config.preferences.isElementFullscreenEnabled = true
         // The parent CSP blocks scripts; only the allowlisted YouTube frame runs JS.
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.websiteDataStore = .default()
@@ -58,10 +59,11 @@ struct ArticleWebView {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.contentInset = .zero
         webView.scrollView.scrollIndicatorInsets = .zero
-        for direction: UISwipeGestureRecognizer.Direction in [.left, .right] {
-            let gesture = UISwipeGestureRecognizer(target: coordinator, action: #selector(Coordinator.swipe(_:)))
-            gesture.direction = direction; gesture.delegate = coordinator; webView.addGestureRecognizer(gesture)
-        }
+        let gesture = ReaderNavigationPan(target: coordinator, action: #selector(Coordinator.panArticle(_:)))
+        gesture.maximumNumberOfTouches = 1
+        gesture.cancelsTouchesInView = false
+        gesture.delegate = coordinator
+        webView.addGestureRecognizer(gesture)
         #endif
         LaunchMetrics.mark("Reader WebKit created")
         return webView
@@ -140,7 +142,7 @@ struct ArticleWebView {
             controller.removeAllUserScripts()
             let script = ReaderPresentation.navigation(initialOffset: initialOffset) + "\n" + Self.playbackScript
             controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
-            activeNavigation = webView.loadHTMLString(html, baseURL: URL(string: "https://com.currentreader.current/"))
+            activeNavigation = webView.loadHTMLString(html, baseURL: ReaderPresentation.embedBaseURL)
             LaunchMetrics.mark("Article navigation submitted")
             loadTimeout?.cancel()
             loadTimeout = Task { @MainActor [weak self, weak webView] in
@@ -152,11 +154,7 @@ struct ArticleWebView {
         }
         private static let playbackScript = """
             \(ReaderPresentation.afterFirstFrame)
-            document.addEventListener('play', function(event) {
-              if (event.target.tagName === 'VIDEO') {
-                window.webkit.messageHandlers.cacheVideo.postMessage(event.target.currentSrc || event.target.src);
-              }
-            }, true);
+            \(ReaderPresentation.videoPlayback)
             let pull = 0, lastWheel = 0;
             document.addEventListener('wheel', function(event) {
               if (Date.now() - lastWheel > 400) pull = 0;
@@ -245,7 +243,37 @@ struct ArticleWebView {
             decisionHandler(.cancel)
         }
         #if os(iOS)
-        @objc func swipe(_ gesture: UISwipeGestureRecognizer) { move(gesture.direction == .left ? 1 : -1) }
+        @objc func panArticle(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.state == .ended, let webView = gesture.view as? WKWebView,
+                  webView.fullscreenState == .notInFullscreen else { return }
+            let delta = gesture.translation(in: webView)
+            guard let direction = ReaderSwipe.direction(horizontal: Double(delta.x), vertical: Double(delta.y)) else { return }
+            let end = gesture.location(in: webView)
+            let x = Double(end.x - delta.x), y = Double(end.y - delta.y)
+            guard x.isFinite, y.isFinite else { return }
+            let expectedInput = input
+            // Native media controls may not be UIControls in the WK view tree.
+            // Reserve the video's lower control strip for seeking/volume drags.
+            let script = """
+            (() => {
+              if (document.fullscreenElement) return false;
+              const x = \(x), y = \(y);
+              const target = document.elementFromPoint(x, y);
+              if (target && target.closest('input, button, select, textarea, [role="slider"]')) return false;
+              return !Array.from(document.querySelectorAll('video')).some(video => {
+                const r = video.getBoundingClientRect();
+                return video.controls && x >= r.left && x <= r.right &&
+                  y >= Math.max(r.top, r.bottom - 64) && y <= r.bottom;
+              });
+            })()
+            """
+            webView.evaluateJavaScript(script) { [weak self, weak webView] result, _ in
+                guard let self, let webView, self.input == expectedInput,
+                      webView.window != nil, webView.fullscreenState == .notInFullscreen,
+                      result as? Bool == true else { return }
+                self.move(direction)
+            }
+        }
         #endif
     }
 }
@@ -268,7 +296,28 @@ extension ArticleWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> ReaderWebView { makeWebView(context.coordinator) }
     func updateUIView(_ view: ReaderWebView, context: Context) { update(view, coordinator: context.coordinator) }
 }
+/// Observe horizontal movement without cancelling WebKit scrolling or media gestures.
+private final class ReaderNavigationPan: UIPanGestureRecognizer {
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+}
+
 extension ArticleWebView.Coordinator: UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? ReaderNavigationPan,
+              let webView = pan.view as? WKWebView else { return true }
+        let delta = pan.translation(in: webView)
+        return webView.fullscreenState == .notInFullscreen && abs(delta.x) > abs(delta.y) * 2
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view, current !== gestureRecognizer.view {
+            if current is UIControl { return false }
+            view = current.superview
+        }
+        return true
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }
 #else
