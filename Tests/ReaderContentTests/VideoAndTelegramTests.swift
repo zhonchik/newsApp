@@ -3,6 +3,34 @@ import SwiftSoup
 @testable import ReaderContent
 
 final class VideoAndTelegramTests: XCTestCase {
+    func testReplyShowsNewTextThenOriginalLinkThenQuotedText() throws {
+        for href in ["https://posts.example/source/7", "javascript:evil()"] {
+            let post = try SwiftSoup.parse("""
+            <a class="tgme_widget_message_reply" href="\(href)">
+              <span class="tgme_widget_message_author_name">Example News</span>
+              <div class="tgme_widget_message_text js-message_reply_text"><b>Original excerpt…</b></div>
+            </a>
+            <div class="tgme_widget_message_text js-message_text"><p>New commentary</p></div>
+            <div class="tgme_widget_message_text js-message_text"><p>New commentary</p></div>
+            """)
+            let message = try TelegramContent.message(in: post)
+            XCTAssertEqual(message.text, "New commentary")
+            let html = try ReaderContent.html(body: message.html, feed: "", baseURL: "https://posts.example/current/8")
+            let doc = try SwiftSoup.parse(html)
+            XCTAssertEqual(try doc.text(), "New commentary Original message from Example News Original excerpt…")
+            XCTAssertEqual(try doc.select("blockquote b").text(), "Original excerpt…")
+            XCTAssertEqual(try doc.select("a").size(), href.hasPrefix("https:") ? 1 : 0)
+            if href.hasPrefix("https:") { XCTAssertEqual(try doc.select("a").attr("href"), href) }
+        }
+    }
+
+    func testReplyWithoutNewTextDoesNotUseQuoteAsTitle() throws {
+        let post = try SwiftSoup.parse("<a class='tgme_widget_message_reply' href='https://posts.example/7'><div class='tgme_widget_message_text'>Quoted text</div></a>")
+        let message = try TelegramContent.message(in: post)
+        XCTAssertEqual(message.text, "")
+        XCTAssertTrue(message.html.contains("Quoted text"))
+    }
+
     func testStandaloneForwardedSourceNames() throws {
         for source in [
             "<a class='tgme_widget_message_forwarded_from_name' href='https://source.example/7'>Example &amp; News</a>",
