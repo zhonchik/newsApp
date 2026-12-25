@@ -346,16 +346,27 @@ import os
         try Task.checkCancellation()
     }
     func reloadArticle() async {
+        // SwiftUI can cancel its refresh action when the gesture/view changes.
+        // Finish publishing the fetched body as well as saving it to the cache.
+        await Task { @MainActor in await performArticleReload() }.value
+    }
+
+    private func performArticleReload() async {
+        let navigation = navigationID
+        let displayedKey = document?.key
         if history.canGoHome, let displayed = document, let url = URL(string: displayed.url) {
             guard !feeds.reloadingArticle else { return }
             feeds.reloadingArticle = true
             defer { feeds.reloadingArticle = false }
             do {
                 let result = try await service.articleContent(url: url.absoluteString)
-                guard document?.key == displayed.key, !Task.isCancelled else { return }
+                guard navigationID == navigation, document?.key == displayed.key, !Task.isCancelled else { return }
                 let refreshed = displayed.replacingContent(title: result.title, html: result.html)
                 history.update(refreshed); document = refreshed; renderVersion += 1; saveHistory()
-            } catch { feeds.failed = true; feeds.message = error.localizedDescription }
+            } catch {
+                guard navigationID == navigation, document?.key == displayedKey else { return }
+                feeds.failed = true; feeds.message = error.localizedDescription
+            }
             return
         }
         guard let link = current, !feeds.reloadingArticle else { return }
@@ -365,7 +376,8 @@ import os
         articleError = nil
         do {
             let content = try await preparation.prepare(link, force: true)
-            guard selection == key, !Task.isCancelled else { return }
+            guard navigationID == navigation, document?.key == displayedKey,
+                  selection == key, !Task.isCancelled else { return }
             document = ReaderDocument(link, content: content)
             history.update(document!); saveHistory()
             renderVersion += 1
@@ -373,11 +385,12 @@ import os
             feeds.message = "Article updated"
             do { try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url) }
             catch {
-                if selection == key, !Task.isCancelled {
+                if navigationID == navigation, document?.key == displayedKey, selection == key, !Task.isCancelled {
                     feeds.message = "Article updated · some images are unavailable"
                 }
             }
         } catch {
+            guard navigationID == navigation, document?.key == displayedKey, selection == key else { return }
             feeds.failed = true; feeds.message = error.localizedDescription
             // Keep the cached page usable when a forced reload fails.
             if document?.key != key { articleError = error.localizedDescription }
