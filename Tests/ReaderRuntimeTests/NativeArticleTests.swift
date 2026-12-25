@@ -89,8 +89,10 @@ final class NativeArticleTests: XCTestCase {
         XCTAssertFalse(refreshed.reusedBody)
         let visible = try XCTUnwrap(ReaderPage.visible(for: input, launch: first, prepared: refreshed))
         XCTAssertEqual(visible.input, input)
+        // Display preparation inserts discretionary hyphens without changing the prose.
         let text = visible.displayText.values.map { String($0.characters) }.joined()
-        XCTAssertTrue(text.contains("New message"))
+            .replacingOccurrences(of: "\u{00AD}", with: "")
+        XCTAssertEqual(text, "New message")
         XCTAssertFalse(text.contains("Old message"))
         let repeated = await ReaderPage.prepare(input, cache: cache)
         XCTAssertTrue(repeated.reusedBody)
