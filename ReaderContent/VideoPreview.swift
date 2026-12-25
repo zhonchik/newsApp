@@ -20,8 +20,31 @@ public enum TelegramContent {
     /// Telegram may include desktop/mobile copies. Keep one complete body,
     /// without deleting intentional repetitions inside the message itself.
     public static func message(in post: Element) throws -> (text: String, html: String) {
-        let body = try post.select(".tgme_widget_message_text").first()
-        return (try body?.text() ?? "", try forwardedAttribution(in: post) + (body?.html() ?? ""))
+        let body = try post.select(".tgme_widget_message_text").array().first { element in
+            !element.hasClass("js-message_reply_text") &&
+                !element.parents().contains { $0.hasClass("tgme_widget_message_reply") }
+        }
+        return (try body?.text() ?? "", try forwardedAttribution(in: post) + (body?.html() ?? "") + replyContent(in: post))
+    }
+
+    private static func replyContent(in post: Element) throws -> String {
+        guard let reply = try post.select(".tgme_widget_message_reply").first() else { return "" }
+        let author = try reply.select(".tgme_widget_message_author_name").text()
+        let label = author.isEmpty ? "Original message" : "Original message from " + author
+        let paragraph = Element(try Tag.valueOf("p"), "")
+        if let url = URL(string: try reply.absUrl("href")),
+           ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
+            let link = Element(try Tag.valueOf("a"), "")
+            try link.attr("href", url.absoluteString).text(label)
+            try paragraph.appendChild(link)
+        } else {
+            try paragraph.text(label)
+        }
+        let quote = Element(try Tag.valueOf("blockquote"), "")
+        if let text = try reply.select(".tgme_widget_message_text").first() {
+            try quote.html(text.html())
+        }
+        return try paragraph.outerHtml() + quote.outerHtml()
     }
 
     /// Forwarding metadata belongs to the post, not its text or generated title.
