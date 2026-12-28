@@ -42,6 +42,8 @@ Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtraction
 
 ## P5. Responsive reading and user controls
 
+- Enable the iPhone ProMotion opt-in (`CADisableMinimumFrameDurationOnPhone`) for both iOS editions, following the user’s request. Allow the system to select higher refresh rates on supported devices; this does not force or guarantee a sustained 120 fps. Device performance measurement remains required.
+
 - Show the stored article publication time beside its date in both reader headers, using the device’s locale and time zone, as requested by the user.
 
 - Keep the reader toolbar background transparent over the selected theme background, following the user’s request for greater transparency. Use a richer warm orange accent (#E87932), following the user’s request for more orange, for buttons and the app icon background, retaining the cream icon emblem. Extend the article viewport to the bottom of the screen in both renderers. This follows the user’s toolbar and article-area layout request.
