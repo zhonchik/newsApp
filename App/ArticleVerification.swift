@@ -11,6 +11,8 @@ struct ArticleVerificationRequest: Identifiable {
     @Published var ready = false
     @Published var message = "Complete the site’s check, then choose Use Article."
     private var successfulResponse = false
+    private var attempts = VerificationAttempts()
+    private var stopped = false
 
     init(url: URL) {
         let configuration = WKWebViewConfiguration()
@@ -27,22 +29,35 @@ struct ArticleVerificationRequest: Identifiable {
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard action.request.url?.scheme == "https" else { decisionHandler(.cancel); return }
+        guard !stopped, let frame = action.targetFrame,
+              VerificationNavigation.allows(action.request.url, isMainFrame: frame.isMainFrame) else {
+            decisionHandler(.cancel); return
+        }
         decisionHandler(.allow)
     }
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if response.isForMainFrame {
             let http = response.response as? HTTPURLResponse
-            successfulResponse = http?.statusCode == 200 && http?.value(forHTTPHeaderField: "cf-mitigated") != "challenge"
+            let challenge = http?.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
+            successfulResponse = http?.statusCode == 200 && !challenge
+            if !attempts.record(isChallenge: challenge) {
+                stopped = true; ready = false
+                message = "Verification keeps restarting in this browser. Use Open in Browser to read the article in Safari."
+                decisionHandler(.cancel)
+                webView.stopLoading()
+                return
+            }
         }
         decisionHandler(.allow)
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = successfulResponse }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard !stopped else { return }
         ready = false; message = error.localizedDescription
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard !stopped else { return }
         ready = false; message = error.localizedDescription
     }
     func capture(original: URL) async throws -> String {
