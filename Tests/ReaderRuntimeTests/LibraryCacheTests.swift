@@ -9,6 +9,38 @@ private extension LibraryWorker {
 }
 
 final class LibraryCacheTests: XCTestCase {
+    @MainActor func testMarkingSkippedArticleReadKeepsItBeforeTheNextOpenedArticle() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let subscription = Subscription(name: "Feed", address: "https://example.org/feed", kind: "rss")
+        context.insert(subscription)
+        var keys: [String] = []
+        for (index, name) in ["previous", "failed", "next", "later"].enumerated() {
+            let article = Article(item: item(name), subscription: subscription)
+            article.queuePosition = index + 1
+            context.insert(article)
+            keys.append(article.key)
+        }
+        try context.save()
+        let worker = LibraryWorker(modelContainer: container)
+        try await worker.markOpened(keys[0])
+        try await worker.markOpened(keys[1]) // Explicit skip uses the same read bookkeeping.
+        let skipped = try await worker.snapshot()
+        XCTAssertEqual(skipped.unreadCount, 2)
+        XCTAssertTrue(skipped.articles[1].read)
+        XCTAssertEqual(skipped.articles.map(\.key), keys)
+        try await worker.markOpened(keys[2])
+        let openedNext = try await worker.snapshot()
+        XCTAssertEqual(openedNext.articles.map(\.key), keys)
+        XCTAssertEqual(openedNext.unreadCount, 1)
+        let nextIndex = try XCTUnwrap(openedNext.indexByKey[keys[2]])
+        XCTAssertEqual(openedNext.articles[nextIndex - 1].key, keys[1])
+        try await worker.markOpened(keys[1])
+        let repeated = try await worker.snapshot()
+        XCTAssertEqual(repeated.articles.map(\.key), keys)
+        XCTAssertEqual(repeated.unreadCount, 1)
+    }
+
     @MainActor func testPinNotificationsAreSkippedOnlyForTelegramImports() async throws {
         for kind in ["telegram", "rss"] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

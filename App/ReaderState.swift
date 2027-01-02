@@ -11,6 +11,7 @@ import os
     }
     @Published var starting = true
     @Published var pageVisible = false
+    @Published private var skippingArticle = false
     @Published var articleError: String?
     private(set) var failedArticleURL: String?
     @Published var startupError: String?
@@ -263,13 +264,32 @@ import os
         history.update(document!); saveHistory()
     }
     var canSkipFailedArticle: Bool {
-        guard articleError != nil, let index = queue.indexByKey[selection] else { return false }
+        guard !skippingArticle, worker != nil, articleError != nil, let index = queue.indexByKey[selection] else { return false }
         return queue.articles.indices.contains(index + 1)
     }
 
     func skipFailedArticle() {
-        guard canSkipFailedArticle else { return }
-        move(1)
+        guard canSkipFailedArticle, let worker, let index = queue.indexByKey[selection] else { return }
+        let skipped = selection
+        // Capture the destination before marking read can change library ordering.
+        let next = queue.articles[index + 1].key
+        let navigation = navigationID
+        skippingArticle = true
+        Task {
+            defer { skippingArticle = false }
+            do {
+                try await worker.markOpened(skipped)
+                guard navigationID == navigation, selection == skipped else { return }
+                try await reloadSnapshot()
+                guard navigationID == navigation, selection == skipped,
+                      queue.indexByKey[next] != nil else { return }
+                home()
+                selection = next
+            } catch {
+                guard navigationID == navigation, selection == skipped else { return }
+                articleError = "Couldn’t skip article: " + error.localizedDescription
+            }
+        }
     }
 
     func move(_ offset: Int) {
