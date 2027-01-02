@@ -71,11 +71,7 @@ actor FeedService {
     func articleContent(url: String) async throws -> (title: String, html: String) {
         let telegram = ContentRules.isTelegram(url)
         let data = try await fetch(telegram ? url + "?embed=1" : url)
-        return try await articleContent(page: String(decoding: data, as: UTF8.self), url: url)
-    }
-
-    func articleContent(page: String, url: String) async throws -> (title: String, html: String) {
-        let telegram = ContentRules.isTelegram(url)
+        let page = String(decoding: data, as: UTF8.self)
         let metadata = try SwiftSoup.parse(page, url)
         let title = try metadata.select("meta[property=og:title]").first()?.attr("content") ?? metadata.title()
         if telegram {
