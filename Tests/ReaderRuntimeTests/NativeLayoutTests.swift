@@ -8,6 +8,14 @@ import ReaderContent
 @testable import ReaderRuntime
 
 final class NativeLayoutTests: XCTestCase {
+    func testLandscapeUsesAvailableWidthWhilePortraitKeepsColumnCap() {
+        XCTAssertEqual(ReaderLayout.columnWidth(CGSize(width: 844, height: 390)), 820)
+        XCTAssertEqual(ReaderLayout.sidePadding(CGSize(width: 844, height: 390)), 12)
+        XCTAssertEqual(ReaderLayout.columnWidth(CGSize(width: 390, height: 844)), 342)
+        XCTAssertEqual(ReaderLayout.columnWidth(CGSize(width: 820, height: 1180)), 680)
+        XCTAssertEqual(ReaderLayout.columnWidth(CGSize(width: 1180, height: 820)), 1156)
+    }
+
     @MainActor func testWebVideoFramesPreserveDeclaredProportions() async throws {
         let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: cacheURL) }
@@ -29,6 +37,15 @@ final class NativeLayoutTests: XCTestCase {
         for (actual, expected) in zip(ratios, [9.0 / 16, 1, 16.0 / 9]) {
             XCTAssertEqual(actual, expected, accuracy: 0.01)
         }
+        web.setFrameSize(NSSize(width: 844, height: 390))
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("window.matchMedia('(orientation: landscape)').matches")) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let padding = try await web.evaluateJavaScript("parseFloat(getComputedStyle(document.body).paddingLeft)")
+        XCTAssertEqual(try XCTUnwrap(padding as? Double), 12)
+        let width = try await web.evaluateJavaScript("document.querySelector('article').getBoundingClientRect().width")
+        XCTAssertEqual(try XCTUnwrap(width as? Double), 820, accuracy: 1)
     }
 
     private let fontSample = "Hamburgefonts Мягкий греческий Ιστορία"

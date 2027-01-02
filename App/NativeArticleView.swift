@@ -59,49 +59,51 @@ struct NativeArticleView: View {
     }
     var body: some View {
         let typography = self.typography
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .shortened))")
-                    .font(typography.caption)
-                if !ContentRules.isTelegram(article.url) {
-                    Text(displayTitle ?? article.title)
-                        .font(.title2.bold())
-                        .accessibilityAddTraits(.isHeader)
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("\(article.source) · \(article.published.formatted(date: .abbreviated, time: .shortened))")
+                        .font(typography.caption)
+                    if !ContentRules.isTelegram(article.url) {
+                        Text(displayTitle ?? article.title)
+                            .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(content.blocks.indices, id: \.self) { index in
+                        block(content.blocks[index], index: index, bodyFont: typography.body, captionFont: typography.caption,
+                              lineSpacing: typography.lineSpacing)
+                    }
+                    if let url = URL(string: article.url) { Link(destination: url) { Text("Original article").underline() }
+                        .environment(\.openURL, OpenURLAction { .systemAction($0) }) }
                 }
-                ForEach(content.blocks.indices, id: \.self) { index in
-                    block(content.blocks[index], index: index, bodyFont: typography.body, captionFont: typography.caption,
-                          lineSpacing: typography.lineSpacing)
-                }
-                if let url = URL(string: article.url) { Link(destination: url) { Text("Original article").underline() }
-                    .environment(\.openURL, OpenURLAction { .systemAction($0) }) }
+                .font(typography.regular)
+                .frame(maxWidth: ReaderLayout.landscape(viewport.size) ? .infinity : 680, alignment: .leading)
+                .padding(.horizontal, ReaderLayout.sidePadding(viewport.size)).padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+                .background(ReaderScrollView(initialOffset: initialOffset, onScroll: onScroll))
+                .background { GeometryReader { _ in Color.clear.onAppear { onDisplay() } } }
             }
-            .font(typography.regular)
-            .frame(maxWidth: 680, alignment: .leading)
-            .padding(.horizontal, 24).padding(.vertical, 16)
-            .frame(maxWidth: .infinity)
-            .background(ReaderScrollView(initialOffset: initialOffset, onScroll: onScroll))
-            .background { GeometryReader { _ in Color.clear.onAppear { onDisplay() } } }
+            .onGeometryChange(for: Int.self) { geometry in
+                MediaCache.imageWidth(Double(ReaderLayout.columnWidth(geometry.size) * displayScale))
+            } action: { imageWidth = $0 }
+            .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
+            .foregroundStyle(ink)
+            .tint(ink)
+            .background(color(scheme == .dark ? palette.darkBackground : palette.lightBackground, fallback: scheme == .dark ? "#181818" : "#FFFFFF"))
+            .refreshable { await reload() }
+            .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
+                let delta = value.translation
+                if abs(delta.width) > max(70, abs(delta.height) * 2) { move(delta.width < 0 ? 1 : -1) }
+            })
+            #if os(macOS)
+            .focusable()
+            .onMoveCommand { direction in
+                if direction == .left { move(-1) }
+                if direction == .right { move(1) }
+            }
+            .contextMenu { Button("Reload article") { Task { await reload() } } }
+            #endif
         }
-        .onGeometryChange(for: Int.self) { geometry in
-            MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * displayScale))
-        } action: { imageWidth = $0 }
-        .environment(\.openURL, OpenURLAction { url in openLink(url); return .handled })
-        .foregroundStyle(ink)
-        .tint(ink)
-        .background(color(scheme == .dark ? palette.darkBackground : palette.lightBackground, fallback: scheme == .dark ? "#181818" : "#FFFFFF"))
-        .refreshable { await reload() }
-        .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
-            let delta = value.translation
-            if abs(delta.width) > max(70, abs(delta.height) * 2) { move(delta.width < 0 ? 1 : -1) }
-        })
-        #if os(macOS)
-        .focusable()
-        .onMoveCommand { direction in
-            if direction == .left { move(-1) }
-            if direction == .right { move(1) }
-        }
-        .contextMenu { Button("Reload article") { Task { await reload() } } }
-        #endif
     }
 
     @ViewBuilder private func block(_ block: NativeArticleBody.Block, index: Int, bodyFont: Font, captionFont: Font, lineSpacing: CGFloat) -> some View {

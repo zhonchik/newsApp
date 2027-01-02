@@ -46,6 +46,8 @@ Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtraction
 
 ## P5. Responsive reading and user controls
 
+- Use 12-point side padding and the available safe-area width for landscape article viewports in both renderers. Keep the 680-point column cap and 24-point side padding in portrait. This follows the user’s request for narrower landscape margins.
+
 - Enable the iPhone ProMotion opt-in (`CADisableMinimumFrameDurationOnPhone`) for both iOS editions, following the user’s request. Allow the system to select higher refresh rates on supported devices; this does not force or guarantee a sustained 120 fps. Device performance measurement remains required.
 
 - Show the stored article publication time beside its date in both reader headers, using the device’s locale and time zone, as requested by the user.

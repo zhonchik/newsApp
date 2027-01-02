@@ -30,7 +30,7 @@ struct HybridArticleReader: View {
     @Environment(\.displayScale) private var scale
     var body: some View {
         GeometryReader { geometry in
-            reader(pixelWidth: MediaCache.imageWidth(Double(min(680, geometry.size.width - 48) * scale)))
+            reader(pixelWidth: MediaCache.imageWidth(Double(ReaderLayout.columnWidth(geometry.size) * scale)))
         }
     }
     private func reader(pixelWidth: Int) -> some View {

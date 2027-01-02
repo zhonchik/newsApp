@@ -25,6 +25,15 @@ struct ReaderPalette: Sendable, Equatable {
     }
 }
 
+enum ReaderLayout {
+    static func landscape(_ size: CGSize) -> Bool { size.width > size.height }
+    static func sidePadding(_ size: CGSize) -> CGFloat { landscape(size) ? 12 : 24 }
+    static func columnWidth(_ size: CGSize) -> CGFloat {
+        let available = max(0, size.width - 2 * sidePadding(size))
+        return landscape(size) ? available : min(680, available)
+    }
+}
+
 enum ReaderAppearance {
     static let bodyScale = 1.15
     static let lineHeight = 1.7
