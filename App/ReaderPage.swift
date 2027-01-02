@@ -106,6 +106,7 @@ struct ReaderPage: Sendable {
         <style>
         \(ReaderAppearance.stylesheet(input.palette))
         body { margin:0 auto; padding:0 24px 24px; max-width:680px; overflow-wrap:anywhere; }
+        @media (orientation: landscape) { body { max-width:none; padding-inline:12px; } }
         /* Fit large photos to the column without enlarging small originals. */
         img { display:block; width:auto; max-width:100%; margin-inline:auto; height:auto; border-radius:6px; }
         img[data-reader-original] { width:auto; height:auto; }

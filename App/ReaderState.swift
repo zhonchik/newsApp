@@ -11,7 +11,9 @@ import os
     }
     @Published var starting = true
     @Published var pageVisible = false
+    @Published private var skippingArticle = false
     @Published var articleError: String?
+    private(set) var failedArticleURL: String?
     @Published var startupError: String?
     @Published var renderVersion = 0
     private var worker: LibraryWorker?
@@ -180,7 +182,8 @@ import os
             Task { await loadInitialQueue() }
         } else if !starting && key == document?.key { beginBackgroundWork() }
     }
-    func pageFailed(_ message: String) {
+    func pageFailed(_ message: String, url: String? = nil) {
+        failedArticleURL = url ?? document?.url ?? current?.url
         articleError = message
         if starting && document != nil { Task { await loadInitialQueue() } }
         else if !starting { beginBackgroundWork() }
@@ -249,7 +252,7 @@ import os
             await refreshStaleArticle(link)
             if backgroundStarted, selection == queue.articles.last?.key { await refresh() }
         } catch is CancellationError { }
-        catch { if !Task.isCancelled && loadRequest == request && selection == key { pageFailed(error.localizedDescription) } }
+        catch { if !Task.isCancelled && loadRequest == request && selection == key { pageFailed(error.localizedDescription, url: link.url) } }
     }
 
     private func refreshStaleArticle(_ link: ArticleLink) async {
@@ -260,6 +263,35 @@ import os
         document = ReaderDocument(link, content: content)
         history.update(document!); saveHistory()
     }
+    var canSkipFailedArticle: Bool {
+        guard !skippingArticle, worker != nil, articleError != nil, let index = queue.indexByKey[selection] else { return false }
+        return queue.articles.indices.contains(index + 1)
+    }
+
+    func skipFailedArticle() {
+        guard canSkipFailedArticle, let worker, let index = queue.indexByKey[selection] else { return }
+        let skipped = selection
+        // Capture the destination before marking read can change library ordering.
+        let next = queue.articles[index + 1].key
+        let navigation = navigationID
+        skippingArticle = true
+        Task {
+            defer { skippingArticle = false }
+            do {
+                try await worker.markOpened(skipped)
+                guard navigationID == navigation, selection == skipped else { return }
+                try await reloadSnapshot()
+                guard navigationID == navigation, selection == skipped,
+                      queue.indexByKey[next] != nil else { return }
+                home()
+                selection = next
+            } catch {
+                guard navigationID == navigation, selection == skipped else { return }
+                articleError = "Couldn’t skip article: " + error.localizedDescription
+            }
+        }
+    }
+
     func move(_ offset: Int) {
         cancelLink()
         if offset < 0 && history.back() {
@@ -346,16 +378,27 @@ import os
         try Task.checkCancellation()
     }
     func reloadArticle() async {
+        // SwiftUI can cancel its refresh action when the gesture/view changes.
+        // Finish publishing the fetched body as well as saving it to the cache.
+        await Task { @MainActor in await performArticleReload() }.value
+    }
+
+    private func performArticleReload() async {
+        let navigation = navigationID
+        let displayedKey = document?.key
         if history.canGoHome, let displayed = document, let url = URL(string: displayed.url) {
             guard !feeds.reloadingArticle else { return }
             feeds.reloadingArticle = true
             defer { feeds.reloadingArticle = false }
             do {
                 let result = try await service.articleContent(url: url.absoluteString)
-                guard document?.key == displayed.key, !Task.isCancelled else { return }
+                guard navigationID == navigation, document?.key == displayed.key, !Task.isCancelled else { return }
                 let refreshed = displayed.replacingContent(title: result.title, html: result.html)
                 history.update(refreshed); document = refreshed; renderVersion += 1; saveHistory()
-            } catch { feeds.failed = true; feeds.message = error.localizedDescription }
+            } catch {
+                guard navigationID == navigation, document?.key == displayedKey else { return }
+                feeds.failed = true; feeds.message = error.localizedDescription
+            }
             return
         }
         guard let link = current, !feeds.reloadingArticle else { return }
@@ -365,7 +408,8 @@ import os
         articleError = nil
         do {
             let content = try await preparation.prepare(link, force: true)
-            guard selection == key, !Task.isCancelled else { return }
+            guard navigationID == navigation, document?.key == displayedKey,
+                  selection == key, !Task.isCancelled else { return }
             document = ReaderDocument(link, content: content)
             history.update(document!); saveHistory()
             renderVersion += 1
@@ -373,11 +417,12 @@ import os
             feeds.message = "Article updated"
             do { try await MediaCache.shared.prefetchImages(content.html, feed: ContentRules.isTelegram(link.url) ? content.feedHTML : "", baseURL: link.url) }
             catch {
-                if selection == key, !Task.isCancelled {
+                if navigationID == navigation, document?.key == displayedKey, selection == key, !Task.isCancelled {
                     feeds.message = "Article updated · some images are unavailable"
                 }
             }
         } catch {
+            guard navigationID == navigation, document?.key == displayedKey, selection == key else { return }
             feeds.failed = true; feeds.message = error.localizedDescription
             // Keep the cached page usable when a forced reload fails.
             if document?.key != key { articleError = error.localizedDescription }

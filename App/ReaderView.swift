@@ -1,6 +1,11 @@
 import SwiftUI
 import SwiftData
 import os
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 struct ReaderView: View {
     @ObservedObject var library: LibraryContainer
@@ -116,6 +121,7 @@ struct ReaderView: View {
                     if let error = reader.articleError ?? library.error ?? reader.startupError.flatMap({ reader.feeds.hasArticles ? nil : $0 }) {
                         VStack {
                             Text(error)
+                            failedArticleActions
                             Button("Try again") { retryStartup() }
                         }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                     }
@@ -124,6 +130,7 @@ struct ReaderView: View {
             ContentUnavailableView {
                 Label("Couldn't load the article", systemImage: "exclamationmark.arrow.triangle.2.circlepath")
             } description: { Text(error) } actions: {
+                failedArticleActions
                 Button("Try again") { Task {
                     if reader.current == nil {
                         if library.container != nil { await reader.start(library: library) }
@@ -142,6 +149,28 @@ struct ReaderView: View {
             } actions: { Button("Manage subscriptions") { showSettings = true }.buttonStyle(.borderedProminent) }
         }
     }
+    @ViewBuilder private var failedArticleActions: some View {
+        if reader.articleError != nil {
+            Button("Skip article", action: reader.skipFailedArticle)
+                .disabled(!reader.canSkipFailedArticle)
+                .help(reader.canSkipFailedArticle ? "Move to the next queued article" : "No next article in the queue")
+        }
+        if reader.articleError != nil, let raw = reader.failedArticleURL,
+           let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            Text(raw).font(.caption).textSelection(.enabled).lineLimit(3)
+            Button("Copy URL") {
+                #if os(iOS)
+                UIPasteboard.general.string = raw
+                #else
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(raw, forType: .string)
+                #endif
+            }
+            Link("Open in Browser", destination: url)
+                .environment(\.openURL, OpenURLAction { .systemAction($0) })
+        }
+    }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
             Button(action: reader.home) { Label("Home", systemImage: "house") }

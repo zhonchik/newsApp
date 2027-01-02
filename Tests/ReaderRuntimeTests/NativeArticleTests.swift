@@ -75,6 +75,29 @@ final class NativeArticleTests: XCTestCase {
         let filtered = ReaderPage.Input(article: first.input.article, hiddenText: "One", palette: first.input.palette, version: 1)
         XCTAssertNil(ReaderPage.visible(for: filtered, launch: nil, prepared: first))
     }
+    func testReloadReplacesPreparedContentWithoutChangingVisit() async throws {
+        let first = await page("<p>Old message</p>", url: "https://example.org/message")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaCache(directory: directory)
+        _ = await ReaderPage.prepare(first.input, cache: cache)
+        let updated = first.input.article.replacingContent(title: "Updated", html: "<p>New message</p>")
+        let input = ReaderPage.Input(article: updated, hiddenText: "", palette: first.input.palette, version: 1)
+        XCTAssertEqual(ReaderPage.visible(for: input, launch: nil, prepared: first)?.input, first.input)
+        let refreshed = await ReaderPage.prepare(input, cache: cache)
+        XCTAssertEqual(refreshed.input.article.key, first.input.article.key)
+        XCTAssertFalse(refreshed.reusedBody)
+        let visible = try XCTUnwrap(ReaderPage.visible(for: input, launch: first, prepared: refreshed))
+        XCTAssertEqual(visible.input, input)
+        // Display preparation inserts discretionary hyphens without changing the prose.
+        let text = visible.displayText.values.map { String($0.characters) }.joined()
+            .replacingOccurrences(of: "\u{00AD}", with: "")
+        XCTAssertEqual(text, "New message")
+        XCTAssertFalse(text.contains("Old message"))
+        let repeated = await ReaderPage.prepare(input, cache: cache)
+        XCTAssertTrue(repeated.reusedBody)
+    }
+
     func testTelegramTextAndBothPhotosKeepTheirOrder() async throws {
         let page = await page("<p>first HIDE</p><img src='https://example.org/a.jpg'><p>second</p><img src='https://example.org/b.jpg'>",
                               url: "https://t.me/news/1", hidden: "HIDE")

@@ -12,6 +12,10 @@ Evidence: [ReaderState](../App/ReaderState.swift), [LibraryWorker](../App/Librar
 
 ## P2. In-app links and resumable reading
 
+- Allow skipping a failed article to the next queued article from either error view, marking the failed article read while retaining it in the queue. Use the existing read-first ordering and capture the next destination before updating read status. This follows the user’s revised request to preserve the previous reading behavior. Disable Skip article when no next article exists. This follows the user’s request to skip articles with errors.
+
+- Article-load failures expose the failed article URL with Copy URL and Open in Browser controls, even while the previous article remains visible. Report HTTP response status codes when available, following the user’s request to diagnose otherwise inaccessible failed articles.
+
 - Open article links inside the reader. **Original article** opens the source in the system browser. A failed linked load leaves the current page readable and reports the error.
 - Swipe right or press Left Arrow to pop a linked visit. At the root, the same action moves to the previous queue article. Swipe left or press Right Arrow to advance the queue and clear the linked stack. **Home** returns to the root and clears its linked visits. Horizontal swipes over the inline video picture also navigate articles; vertical scrolling, fullscreen playback, and drags on the video control strip retain their media/scroll behavior.
 - Save the active root, linked visits, article bodies, and a scroll offset for each visit locally across launches, including offline. Repeated visits to the same URL have independent offsets. Reloading a visit preserves its position. Selecting a different queue article discards the previous session. A temporarily incomplete library snapshot preserves the saved session.
@@ -41,6 +45,10 @@ Evidence: [SubscriptionsView](../App/SubscriptionsView.swift), [ReaderView](../A
 Evidence: [ArticleExtractionTests](../Tests/ReaderRuntimeTests/ArticleExtractionTests.swift), [ReaderContentTests](../Tests/ReaderContentTests/ReaderContentTests.swift), [ContentRulesTests](../Tests/ReaderContentTests/ContentRulesTests.swift), [VideoAndTelegramTests](../Tests/ReaderContentTests/VideoAndTelegramTests.swift), and [MediaCacheTests](../Tests/ReaderRuntimeTests/MediaCacheTests.swift).
 
 ## P5. Responsive reading and user controls
+
+- Use 12-point side padding and the available safe-area width for landscape article viewports in both renderers. Keep the 680-point column cap and 24-point side padding in portrait. This follows the user’s request for narrower landscape margins.
+
+- Enable the iPhone ProMotion opt-in (`CADisableMinimumFrameDurationOnPhone`) for both iOS editions, following the user’s request. Allow the system to select higher refresh rates on supported devices; this does not force or guarantee a sustained 120 fps. Device performance measurement remains required.
 
 - Show the stored article publication time beside its date in both reader headers, using the device’s locale and time zone, as requested by the user.
 
