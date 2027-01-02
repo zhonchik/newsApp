@@ -20,6 +20,23 @@ and compare their observations with the field notes from the first visit.</p></d
 private let captionWithCredit = "Survey site caption <small><a href=\"/photographer\"><em>Photo credit</em></a></small>"
 
 final class ArticleExtractionTests: XCTestCase {
+    func testHTTPFailurePreservesStatusAndRequestURL() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RejectedArticleProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let service = FeedService(session: session)
+        let raw = "https://publisher.example/missing-story"
+        do {
+            _ = try await service.fetch(raw)
+            XCTFail("Expected the HTTP failure")
+        } catch let error as FeedService.HTTPFailure {
+            XCTAssertEqual(error.statusCode, 404)
+            XCTAssertEqual(error.url.absoluteString, raw)
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 404"))
+        }
+    }
+
     func testReaderPhotoPlacementsAcrossHeaderAndGalleryLayouts() async throws {
         let url = "https://publisher.example/story"
         let metadata = "<meta property='og:image' content='/cover.jpg'>"
@@ -299,4 +316,15 @@ private final class OfflineCaptionPublisherProtocol: CaptionPublisherProtocol {
     override func startLoading() {
         client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }
+}
+
+private final class RejectedArticleProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

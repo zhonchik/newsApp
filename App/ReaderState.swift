@@ -12,6 +12,7 @@ import os
     @Published var starting = true
     @Published var pageVisible = false
     @Published var articleError: String?
+    private(set) var failedArticleURL: String?
     @Published var startupError: String?
     @Published var renderVersion = 0
     private var worker: LibraryWorker?
@@ -180,7 +181,8 @@ import os
             Task { await loadInitialQueue() }
         } else if !starting && key == document?.key { beginBackgroundWork() }
     }
-    func pageFailed(_ message: String) {
+    func pageFailed(_ message: String, url: String? = nil) {
+        failedArticleURL = url ?? document?.url ?? current?.url
         articleError = message
         if starting && document != nil { Task { await loadInitialQueue() } }
         else if !starting { beginBackgroundWork() }
@@ -249,7 +251,7 @@ import os
             await refreshStaleArticle(link)
             if backgroundStarted, selection == queue.articles.last?.key { await refresh() }
         } catch is CancellationError { }
-        catch { if !Task.isCancelled && loadRequest == request && selection == key { pageFailed(error.localizedDescription) } }
+        catch { if !Task.isCancelled && loadRequest == request && selection == key { pageFailed(error.localizedDescription, url: link.url) } }
     }
 
     private func refreshStaleArticle(_ link: ArticleLink) async {

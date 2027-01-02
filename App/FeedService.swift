@@ -6,6 +6,14 @@ import SwiftSoup
 import WebKit
 
 actor FeedService {
+    struct HTTPFailure: LocalizedError {
+        let statusCode: Int
+        let url: URL
+        var errorDescription: String? {
+            "The server returned HTTP \(statusCode) (\(HTTPURLResponse.localizedString(forStatusCode: statusCode)))."
+        }
+    }
+
     private static let defaultSession: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.waitsForConnectivity = true
@@ -27,7 +35,10 @@ actor FeedService {
         guard let url = URL(string: raw), url.scheme == "https" else { throw URLError(.badURL) }
         var request = URLRequest(url: url); request.timeoutInterval = 15
         let (bytes, response) = try await (session ?? Self.defaultSession).bytes(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else {
+            throw HTTPFailure(statusCode: http.statusCode, url: http.url ?? url)
+        }
         var data = Data()
         for try await byte in bytes {
             guard data.count < 5 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
