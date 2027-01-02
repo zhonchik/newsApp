@@ -156,6 +156,11 @@ struct ReaderView: View {
         }
     }
     @ViewBuilder private var failedArticleActions: some View {
+        if reader.articleError != nil {
+            Button("Skip article", action: reader.skipFailedArticle)
+                .disabled(!reader.canSkipFailedArticle)
+                .help(reader.canSkipFailedArticle ? "Move to the next queued article" : "No next article in the queue")
+        }
         if reader.articleError != nil, let raw = reader.failedArticleURL,
            let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             Text(raw).font(.caption).textSelection(.enabled).lineLimit(3)

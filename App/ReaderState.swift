@@ -262,6 +262,16 @@ import os
         document = ReaderDocument(link, content: content)
         history.update(document!); saveHistory()
     }
+    var canSkipFailedArticle: Bool {
+        guard articleError != nil, let index = queue.indexByKey[selection] else { return false }
+        return queue.articles.indices.contains(index + 1)
+    }
+
+    func skipFailedArticle() {
+        guard canSkipFailedArticle else { return }
+        move(1)
+    }
+
     func move(_ offset: Int) {
         cancelLink()
         if offset < 0 && history.back() {
