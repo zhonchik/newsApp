@@ -208,7 +208,13 @@ import os
         let interval = OSSignpostID(log: LaunchMetrics.log)
         os_signpost(.begin, log: LaunchMetrics.log, name: "Queue snapshot", signpostID: interval)
         defer { os_signpost(.end, log: LaunchMetrics.log, name: "Queue snapshot", signpostID: interval) }
-        let snapshot = try await worker.snapshot(previousIndices: previousIndices)
+        var snapshot = try await worker.snapshot(previousIndices: previousIndices)
+        if var order = history.queueOrder {
+            let articles = ReadingQueue.preservingOrder(snapshot.articles, key: { $0.key }, order: &order)
+            snapshot = LibrarySnapshot(articles: articles, subscriptions: snapshot.subscriptions,
+                savedKey: snapshot.savedKey, previousIndices: previousIndices)
+            if history.queueOrder != order { history.queueOrder = order; saveHistory() }
+        }
         feeds.publish(snapshot, displaying: document)
         // A temporarily empty/incomplete store (for example during cloud restoration)
         // must not discard the only saved copy of the active reading session.
@@ -269,6 +275,10 @@ import os
 
     func skipFailedArticle() {
         guard canSkipFailedArticle else { return }
+        if history.queueOrder == nil {
+            history.queueOrder = queue.articles.map(\.key)
+            saveHistory()
+        }
         move(1)
     }
 

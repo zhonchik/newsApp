@@ -7,6 +7,7 @@ struct ReaderHistory: Codable, Equatable, Sendable {
         var offset: Double = 0
     }
     private(set) var entries: [Entry] = []
+    var queueOrder: [String]? = nil
     static var file: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Current/reader-history.json")
