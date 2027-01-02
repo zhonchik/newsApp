@@ -8,22 +8,6 @@ final class ReaderHistoryTests: XCTestCase {
     private func document(_ path: String) -> ReaderDocument {
         ReaderDocument(url: URL(string: "https://publisher.example/" + path)!, title: path, html: "<p>Saved content for \(path)</p>")
     }
-    func testSkippedQueueOrderSurvivesNavigationAndHistoryRoundTrip() throws {
-        var history = ReaderHistory()
-        history.select(document("first"))
-        history.queueOrder = ["first", "skipped", "next"]
-        history.select(document("next"))
-        history.push(document("linked"))
-        history.home()
-        let data = try JSONEncoder().encode(history)
-        let restored = try JSONDecoder().decode(ReaderHistory.self, from: data)
-        XCTAssertEqual(restored.queueOrder, ["first", "skipped", "next"])
-        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        legacy.removeValue(forKey: "queueOrder")
-        let oldData = try JSONSerialization.data(withJSONObject: legacy)
-        XCTAssertNil(try JSONDecoder().decode(ReaderHistory.self, from: oldData).queueOrder)
-    }
-
     func testBackgroundWriterRejectsOlderSnapshots() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

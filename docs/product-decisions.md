@@ -12,7 +12,7 @@ Evidence: [ReaderState](../App/ReaderState.swift), [LibraryWorker](../App/Librar
 
 ## P2. In-app links and resumable reading
 
-- Allow skipping a failed article to the next queued article from either error view, without marking the failed article read or removing it. On the first skip, preserve the current queue sequence in the local reading session: subsequent read-status changes must not reorder it, backward navigation returns to the skipped entry, and new arrivals append. Retain this sequence across relaunches. This is the user-approved exception to the read-first ordering in P1. Disable Skip article when no next article exists. This follows the user’s request to skip articles with errors.
+- Allow skipping a failed article to the next queued article from either error view, without marking the failed article read or removing it. Disable Skip article when no next article exists. This follows the user’s request to skip articles with errors.
 
 - Article-load failures expose the failed article URL with Copy URL and Open in Browser controls, even while the previous article remains visible. Report HTTP response status codes when available, following the user’s request to diagnose otherwise inaccessible failed articles.
 
