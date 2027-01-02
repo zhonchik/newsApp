@@ -398,6 +398,24 @@ import os
             if document?.key != key { articleError = error.localizedDescription }
         }
     }
+    func importVerifiedArticle(_ page: String, url: URL) async throws {
+        guard let link = current, link.url == url.absoluteString else { throw URLError(.cancelled) }
+        let navigation = navigationID
+        let content = try await service.articleContent(page: page, url: link.url)
+        guard !content.html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw URLError(.cannotParseResponse)
+        }
+        guard navigationID == navigation, selection == link.key else { throw URLError(.cancelled) }
+        let body = CachedArticle(text: "", html: content.html, feedHTML: "", revision: ContentRules.revision, publisherTitle: content.title)
+        try await MediaCache.shared.storeArticle(body, key: link.key)
+        guard navigationID == navigation, selection == link.key else { throw URLError(.cancelled) }
+        document = ReaderDocument(link, content: body)
+        history.select(document!); saveHistory()
+        articleError = nil; renderVersion += 1
+        try await worker?.markOpened(link.key)
+        try await reloadSnapshot()
+    }
+
     func settingsClosed() async {
         try? await MediaCache.shared.trim()
         await refresh(force: true)

@@ -16,6 +16,7 @@ struct ReaderView: View {
     @StateObject private var reader = ReaderState()
     @State private var preview: ImagePreviewRequest?
     @State private var showSettings = false
+    @State private var verification: ArticleVerificationRequest?
     init(library: LibraryContainer) {
         self.library = library
         library.beginRestore()
@@ -80,6 +81,11 @@ struct ReaderView: View {
         .overlay {
             if let preview {
                 ImagePreview(request: preview) { self.preview = nil }
+            }
+        }
+        .sheet(item: $verification) { request in
+            ArticleVerification(request: request) { html in
+                try await reader.importVerifiedArticle(html, url: request.url)
             }
         }
         .tint(Color(red: 232 / 255.0, green: 121 / 255.0, blue: 50 / 255.0))
@@ -153,6 +159,9 @@ struct ReaderView: View {
         if reader.articleError != nil, let raw = reader.failedArticleURL,
            let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             Text(raw).font(.caption).textSelection(.enabled).lineLimit(3)
+            if url.scheme == "https", reader.current?.url == raw {
+                Button("Verify in App") { verification = ArticleVerificationRequest(url: url) }
+            }
             Button("Copy URL") {
                 #if os(iOS)
                 UIPasteboard.general.string = raw

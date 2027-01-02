@@ -12,6 +12,8 @@ Evidence: [ReaderState](../App/ReaderState.swift), [LibraryWorker](../App/Librar
 
 ## P2. In-app links and resumable reading
 
+- Offer Verify in App for failed HTTPS queue articles. The user completes the website’s check in a visible browser, then chooses Use Article to import the loaded page into the reader. Keep Cancel and Open in Browser available; verification may still fail in embedded browsers. This follows the user’s explicit approval of the WebKit verification flow.
+
 - Article-load failures expose the failed article URL with Copy URL and Open in Browser controls, even while the previous article remains visible. Report HTTP response status codes when available, following the user’s request to diagnose otherwise inaccessible failed articles.
 
 - Open article links inside the reader. **Original article** opens the source in the system browser. A failed linked load leaves the current page readable and reports the error.

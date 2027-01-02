@@ -20,6 +20,18 @@ and compare their observations with the field notes from the first visit.</p></d
 private let captionWithCredit = "Survey site caption <small><a href=\"/photographer\"><em>Photo credit</em></a></small>"
 
 final class ArticleExtractionTests: XCTestCase {
+    func testVerifiedPageExtractionUsesCapturedHTMLWithoutRefetching() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfflineCaptionPublisherProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let service = FeedService(session: session)
+        let content = try await service.articleContent(page: headlinePhotoPage, url: "https://publisher.example/report")
+        XCTAssertEqual(content.title, "Field report")
+        XCTAssertTrue(content.html.contains("Survey site caption"))
+        XCTAssertTrue(content.html.contains("cover.jpg"))
+    }
+
     func testHTTPFailurePreservesStatusAndRequestURL() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [RejectedArticleProtocol.self]
